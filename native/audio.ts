@@ -31,7 +31,6 @@ const eventFile = new Map<string, string>();
 const clips = new Map<string, AudioClip>();
 /** Reads the manifest and loads every clip at once (onStart); a cue whose clip is still loading is silent. */
 export function loadSfx(): void {
-  void renderVoices().catch((e: unknown) => console.warn(`audio: ${String(e)}`));
   try {
     const list = files.readJson("sfx/manifest.json") as unknown as { name?: string; event?: string }[];
     for (const e of Array.isArray(list) ? list : []) {
@@ -112,7 +111,17 @@ let nextChord = 0;
 let step = 0;
 
 /** Each frame once the mixer runs and the voices are rendered: the ambience loop and the pad's chords by mixer time. */
+let __bedsStarted = false;
+function startBeds(): void {
+  if (__bedsStarted) return;
+  __bedsStarted = true;
+  void (async () => {
+    void renderVoices().catch((e: unknown) => console.warn(`audio: ${String(e)}`));
+  })();
+}
+
 export function update(): void {
+  startBeds();
   if (context.state !== "running" || !hum) return;
   const now = context.currentTime;
   if (!ambStarted) {
