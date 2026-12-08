@@ -11,16 +11,16 @@ Present tense: this document describes what the shipped game does today. Anythin
 | Genre | Solo roll-and-move board game with a deterministic rival and album (set-collection) goals |
 | Players | 1 human; an optional scripted rival ("Penny", "Brick", "Moss", "Vela", "Cobalt") shares the circuit on alternating turns |
 | Session | 3–9 minutes per round (par times 240–560 s); a Learn lesson is under a minute |
-| Platforms | The StarHermit engine 1.55.0 (host API 1.55): natively in the StarHermit client, and in desktop and mobile browsers (portrait and landscape) through the engine's web runtime |
+| Platforms | The StarHermit engine 1.57.0 (host API 1.57): natively in the StarHermit client, and in desktop and mobile browsers (portrait and landscape) through the engine's web runtime |
 | Rendering | `starhermit:scene` (the three.js model) perspective scene of a circular paper board, its look per the runtime's graphics level; all UI is `starhermit:ui` (immediate mode) beside/over the playfield; a board list of tile buttons carries the same information as the 3D scene |
-| Hosting | One engine package (`starhermit.txt`, entry `native/main.ts`); browsers open the loader `index.html` that `npm run package` writes; on StarHermit the platform script is `score-script.js` (leaderboard posting); `server.js` (Node 18+, no dependencies) is a local dev server that verifies scores by replaying them (tests only) |
+| Hosting | One engine package (`starhermit.txt`, entry `native/main.ts`). Browsers open the generated `index.html` loader. The platform executes `score-script.js` for leaderboard posting and online tables. The Node `server.js` verifies local score replays |
 
 **File map**
 
 | Path | Owns |
 |---|---|
-| `starhermit.txt` | Manifest: name, description, owner, `server=score-script.js`, cover, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, `engine.capabilities=platform,storage,clipboard`, ten `control.*` actions with `engine.gamepad.*` defaults and groups |
-| `index.html`, `starhermit-files.json` | The engine's web loader (pins 1.55.0 on engine.starhermit.com by hash) and the package's file index, written by `npm run package`; never edited by hand |
+| `starhermit.txt` | Manifest: name, description, owner, `server=score-script.js`, cover, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.57.0`, `engine.minor=57`, `engine.capabilities=platform,storage,clipboard`, ten `control.*` actions with `engine.gamepad.*` defaults and groups |
+| `index.html`, `starhermit-files.json` | The engine's web loader (pins 1.57.0 on engine.starhermit.com by hash) and the package's file index, written by `npm run package`; never edited by hand |
 | `native/main.ts` | Entry: navigation, command pipeline, event presentation on fixed steps, selection, round clock and time limits, lessons, results and achievements, input, lifecycle |
 | `native/screens.ts` | Every screen, the round's HUD and every dialog in `starhermit:ui`; the layouts (wide / compact / phone portrait / short landscape); drawn glyphs instead of symbol fonts |
 | `native/render.ts` | The paper city on `starhermit:scene`: board, tiles, pop-up decor, pawns, owner buildings, selection and build rings, confetti, the camera framed into the playfield (`setViewOffset`), picking |
@@ -34,7 +34,7 @@ Present tense: this document describes what the shipped game does today. Anythin
 | `js/store.js` | Save document (checksum, migration, `docFromSave`, `fromBrowserSave`, `mergeProgress`), the game settings' checks, local leaderboard and tie-break sort |
 | `js/game.js` | Session wrapper: command log, undo stack, replay envelope and verification, shared board geometry (`tilePos`) |
 | `assets/strings.json` | The nine-locale tables keyed by the English source strings (the engine's `strings`; account lines are its `starhermit.*` keys) |
-| `score-script.js` | StarHermit platform script (`server=`): range-checks a finished round's total and posts it to the `high-score` leaderboard |
+| `score-script.js` | StarHermit platform authority. Packaging bundles the canonical rules and `tools/online-authority.js` with the existing high-score handler |
 | `server.js` | Local dev server (static host, `/api/v1/time`, `/daily`, `/score`, `/leaderboard`, replay verification); left out of the package |
 | `tests/` | `run-tests.js` (rules, content, store, server), `save.test.mjs` (engine save and migration), `i18n.test.mjs`, `native.mjs` (tsc, `starhermit check`, the play scripts in `tests/native/`, web index) |
 | `tools/` | `package-web.mjs`, `css.mjs` + `ui-style.css`, `gen-play.mjs` (play scripts from the rules), `browser-play.mjs` (headless Chrome), `validate.js` (content validator) |
@@ -152,6 +152,7 @@ total      = sum of the seven
 | Daily | Title or Modes → "Play today's daily" | `Content.dailyConfig(date)`: one immutable config per UTC day (server time offset applied); districts, tolls, stickers, deck, rival name and theme rotate on `day % 7`; 40 turns; time limit on rotation 6 | Undo + Hint | Yes: posted to the platform `high-score` board like every non-lesson round |
 | Challenge | Modes → Challenges (6) | c1 Express Circuit (22 turns, no undo), c2 Speed Tycoon (240 s), c3 Thin Wallet (120 coins), c4 Stiff Rents (aggressive Brick), c5 Sticker Sprint, c6 Grand Constraint (turns + clock, no assists) | Per config | Yes |
 | Practice | Modes → Practice | Relaxed (solo), Standard (Penny), Expert (Brick, reserve 0) | Undo + Hint | No |
+| Online table | Title → Online table | Match against one waiting player, or join a private room of 2–4 people with a code. Two friends can complete a shared album. The referee owns the turn order, rolls, trades and results | None | Table standings only |
 | Learn | Modes → Learn (5 lessons) | t1 Roll and move, t2 Buy property (opens on a forced deed offer), t3 Build up (pre-owned Harbor 1, 400 coins), t4 Finish an album page (buy Harbor 2), t5 Second chances (undo) | Per lesson | No; completion ticks persist |
 
 **Difficulty curve.** Prices rise from tier 0 to tier 2, ring size and page count grow, tolls climb from 30 to 100, decks widen (light → standard → full), rival reserve drops to 0 on "Spree/Push" stages, starting coins are squeezed on "Tight Purse" and "Thin Air", and time limits appear from j16.
@@ -207,7 +208,7 @@ The layout works in the window's safe area; text sizes and the interface scale f
 
 **Motion.** Token hops ease in-out over 0.45 s with up to four sine hops; buildings pop in with a cubic ease over 0.35 s; confetti planes (4 per power at Confetti *Low*, 14 in mixed event/accent/white colours at *High*) fall under gravity for 0.7 s; page/win events add a 0.012/0.02 camera nudge decaying at 0.04/s from an authored base pose (never cumulative). The selection ring pulses gently; with Ambient motion *Animated*, waiting tokens bob by under 1 cm and ~70 paper flecks drift slowly above the table. Reduced motion (the runtime's preference) freezes the ambient pulse, bob and drift, shortens event beats to 60 ms, makes token moves and pops instant, removes camera shake and clamps particle updates.
 
-**Graphics.** A warm key directional light (the browser build's three.js r160 intensities, its shadow box fitted to the board disc) casting shadows on the higher levels, a hemisphere fill, and on Balanced and above image-based lighting (`PMREMGenerator.fromScene(new RoomEnvironment(renderer))` as each standard material's own envMap at its old envMapIntensity: paper 0.15, pawns and windows 1). Window cut-outs are emissive lamps, dim on day themes and glowing on night themes; the selection ring is HDR-bright when bloom is on. Post-processing is the runtime's: `renderer.ao` (GTAO), `renderer.bloom` (strength 0.42, radius 0.35, threshold 1.0), `renderer.grade` (gentle S-curve, +10 % saturation, cool shadows / warm highlights, vignette 0.2) and `renderer.antialias`. The look follows the runtime's graphics level (Options › Graphics): the engine-owned effects (shadows and their map size, AO resolution and samples, bloom resolution, the grade, anti-aliasing) are the level's own (`levelSettings()`), the game's art below is keyed by the level's quality tier (`native/quality.ts`), and the flecks and confetti scale with the level's particle budget against the tier's anchor level (≤ 4×). Auto, render scale, adaptive resolution, the frame-rate limit and readout are the runtime's. At the tiers' anchor levels:
+**Graphics.** A warm key directional light (the browser build's three.js r160 intensities, its shadow box fitted to the board disc) casting shadows on the higher levels, a hemisphere fill, and on Balanced and above image-based lighting (`PMREMGenerator.fromScene(new RoomEnvironment(renderer))` as each standard material's own envMap at its old envMapIntensity: paper 0.15, pawns and windows 1). Window cut-outs are emissive lamps, dim on day themes and glowing on night themes; the selection ring is HDR-bright when bloom is on. Post-processing is the runtime's: `renderer.ao` (GTAO), `renderer.bloom` (strength 0.42, radius 0.35, threshold 1.0), `renderer.grade` (gentle S-curve, +10 % saturation, cool shadows / warm highlights, vignette 0.2) and `renderer.antialias`. The look follows the runtime's graphics level (Options › Graphics): the engine-owned effects (shadows and their map size, AO resolution and samples, bloom resolution, the grade, anti-aliasing) are the level's own (`levelSettings()`), the game's art below is keyed by the level's quality tier (`native/quality.ts`), and the flecks and confetti scale with the level's particle budget against the tier's anchor level (≤ 4×). The runtime's Auto mode picks the base level and adapts rendering. Custom applies the player's effect settings within the board's existing graphics budget. At the tiers' anchor levels:
 
 | Tier (anchor) | Shadows | AO | Bloom / grade | AA | IBL | Scene detail | Ambient motion |
 |---|---|---|---|---|---|---|---|
@@ -296,6 +297,7 @@ The runtime provides the platform (`starhermit:platform`, `starhermit:storage`);
 | Settings | `settings` (game.<key>, synced with the account): theme, colorPalette, captions, leftHanded, haptics, boardMirror, confirmMoves. The browser build's per-player settings keys are imported (game keys only, unless set since) and removed |
 | Controls | Ten actions with keyboard and gamepad defaults; rebinding is the runtime's |
 | Invite link | Signed in, Invite a friend copies `inviteLink()` with a toast |
+| Online matches | `matchmaking.enqueue` pairs two players at an open table. `rooms.create`, `joinByCode` and `start` handle private tables. `connectGame` sends commands tagged with a board revision and receives referee snapshots. The platform binds each sender to its seat, checks each command against the shared rules, and keeps the future deck and random stream private. A pending buy is skipped or a roll is made automatically after 24 hours of inactivity |
 | Server time | `serverTime()` at start; the daily's UTC date and session ids use `serverNow()`, else the device clock |
 | Leaderboard posting | Signed in, every finished round except lessons posts its total through `score-script.js` (`leaderboards.submitScore`); the results show "Leaderboard rank: #N" (or posted / not posted) |
 | Leaderboards UI | The platform `high-score` board's top 20 (names from profiles, own row marked) when it can be read (guests too, once its id is known on the device), above the local top 20 |
@@ -365,9 +367,25 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Contested boards
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Journey rounds with a rival and the Standard and Expert practice tables are contested: the rival buys any unowned deed it can afford above its reserve, album districts included. Landing on a rival's deed pays rent and then, if you can afford twice the deed's price, offers it with the usual Buy or Skip; buying pays the rival and takes the deed with its buildings. The rival wins the round if, after its turn, it holds every property (all but one in Practice; at least three); the album rail (and the phone progress line) counts its portfolio. Daily, challenge and table play keep album districts off limits to the rival.
+
+## Landing banner and next stage
+
+A banner over the board states each landing that matters (offer, purchase, build, rent, bonus, toll, card, salary, sticker, finished page, heist, shutdown, skipped roll) for a few seconds; a finished album page stays on it until it expires. The mode screen leads with a primary "Next: {stage}" button for the first unfinished Journey stage.
+
+Phone layouts keep a line of album page progress under the status row. The selected property's rent list brackets the level in force, and a legal build shows its price on the same line.
+
+Every tile but Start carries a tag on the board: a property's name with its price or owner (outlined in the owner's colour, ★ on a deed an unfinished district page still needs), or the special tile's effect. The die rests in the middle of the ring.
+
+## Taxi
+
+In Journey and Practice, instead of rolling you may select a tile one to six steps ahead and press Taxi: you pay the fare, ride there, and the landing resolves as a roll would (salary included), ending the turn. The first fare is 50 coins and each ride costs 50 more. Daily, challenges, lessons and tables have no taxi. The title screen reserves the key art's space while it loads.
+
+## Engine 1.57.0
+
+Browser play uses the StarHermit 1.57.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -375,10 +393,10 @@ Browser rendering uses the engine's asynchronous pipeline creation so newly enco
 
 **Frame rate (host API 1.55 `setTargetFps`).** The game caps itself at 30 frames a second on the title (its paper screen covers the table, which does not draw there) and, under a finger (`primaryPointer() === "coarse"`), on the phone graphics levels (`levelIndex` ≤ 3), where even 33 ms frames replace uneven ones; elsewhere there is no game cap. The round clock stays 60 fixed steps a second whatever the frame rate. The engine sets the cap aside while its menus are open, and the player's Frame rate limit still applies.
 
-**Still scenery (host API 1.55).** The craft table, the board's ground, rim and ring, every tile (with its face, stripe and start arch) and the pop-up city's decor are `movable = false`, so the renderer caches them in shadow maps from the first frame and the scene's sync skips their transforms. Pawns, owned buildings (they grow in), the marker, highlights, flecks and confetti stay movable.
+**Still scenery (host API 1.57).** The craft table, the board's ground, rim and ring, every tile (with its face, stripe and start arch) and the pop-up city's decor are `movable = false`, so the renderer caches them in shadow maps from the first frame and the scene's sync skips their transforms. Pawns, owned buildings (they grow in), the marker, highlights, flecks and confetti stay movable.
 
 Higher graphics tiers use native per-object motion blur for moving pieces and effects. Camera motion stays sharp, lower tiers omit the effect, and the runtime's Motion blur and Reduce motion preferences remain authoritative.
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+Host API 1.56 enables the runtime’s Auto and Custom graphics modes. Auto uses GPU timings where supported, keeps render scale through hitches a lower scale cannot fix, and calibrates older mobile GPUs conservatively. Options › Online exposes the runtime’s performance data preference.

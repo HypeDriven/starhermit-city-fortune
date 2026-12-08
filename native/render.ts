@@ -27,7 +27,7 @@ import {
   tween, stopTweens,
 } from "starhermit:scene";
 import { OffscreenCanvas } from "starhermit:canvas";
-import { Content, Game, RNG, type Cfg, type Ev, type State, type Theme } from "./classic.ts";
+import { Content, Game, RNG, Rules, type Actor, type Cfg, type DieSet, type Ev, type PawnStyle, type State, type Theme } from "./classic.ts";
 import type { Look } from "./quality.ts";
 
 const PI = Math.PI;
@@ -57,13 +57,21 @@ let theme: Theme | null = null;
 let palette: Palette | null = null;
 let board: Group | null = null;
 let tileTops: Mesh[] = [];
+let diePips: Mesh[] = [];
+let dieValue = 1;
 let marker: Mesh | null = null;
 let highlights: Mesh[] = [];
 let motes: Points | null = null;
 let windowMat: Material | null = null;
 let hemi: HemisphereLight | null = null;
 interface Token { group: Group; tile: number; from: number; to: number; t: number; phase: number }
-const tokens: { you: Token | null; rival: Token | null } = { you: null, rival: null };
+const actors: Actor[] = ["you", "rival", "seat3", "seat4"];
+const tokens: Partial<Record<Actor, Token>> = {};
+export function actorColor(id: Actor): number {
+  if (id === "seat3") return 0x168d80;
+  if (id === "seat4") return 0xa358a8;
+  return id === "you" ? palette?.token ?? 0xcc5845 : palette?.tokenRival ?? 0x4273a6;
+}
 let growing: Object3D[] = [];
 interface Particle { mesh: Mesh; mat: MeshBasicMaterial; t: number; dur: number; vx: number; vy: number; vz: number }
 let particles: Particle[] = [];
@@ -207,6 +215,7 @@ function tileColor(t: Cfg["tiles"][number], p: Palette): number {
     case "prop": return mixColor(p.ring, 0xffffff, 0.35);
     case "bonus": return 0x7fbf6a;
     case "toll": return 0xc05a4a;
+    case "heist": return 0xd4ac68;
     case "card": return 0x6a8fc0;
     case "sticker": return 0xc9a0dc;
     case "park": return 0x8aa86a;
@@ -242,13 +251,15 @@ function disposeBoard(): void {
   if (marker) (marker.material as Material).dispose();
   if (windowMat) windowMat.dispose();
   if (hemi) scene.remove(hemi);
-  board = null; tileTops = []; marker = null; highlights = []; motes = null; windowMat = null; hemi = null;
-  tokens.you = tokens.rival = null; growing = []; particles = []; owned.clear(); highlightKey = "";
+  board = null; tileTops = []; diePips = []; marker = null; highlights = []; motes = null; windowMat = null; hemi = null;
+  for (const actor of actors) delete tokens[actor];
+  growing = []; particles = []; owned.clear(); highlightKey = "";
 }
 
 /** Builds the round's board in a theme (js/render.js buildBoard). */
-export function buildBoard(c: Cfg, t: Theme): void {
+export function buildBoard(c: Cfg, t: Theme, restore = false): void {
   disposeBoard();
+  if (!restore) dieValue = 1;
   cfg = c; theme = t;
   if (!look) return;
   const p = t.palette;
@@ -310,6 +321,8 @@ export function buildBoard(c: Cfg, t: Theme): void {
   ring.receiveShadow = true;
   ring.movable = false;
   g.add(ring);
+  const canals = c.map === "canals";
+  if (canals) buildCanal(g, p);
 
   // tiles
   const n = c.tiles.length;
@@ -343,6 +356,15 @@ export function buildBoard(c: Cfg, t: Theme): void {
       arch.position.y = FRAMING.TILE_H - 0.02;
       tg.add(arch);
     }
+    if (tile.t === "heist") {
+      const bank = paperBuilding(0.15, 0.12, 0.15, 0x573f70);
+      bank.position.y = FRAMING.TILE_H - 0.02;
+      tg.add(bank);
+      const pediment = new Mesh(new ConeGeometry(0.10, 0.058, 4), paperMat(0xf7d682, 0.75));
+      pediment.position.y = 0.18;
+      pediment.rotation.y = PI / 4;
+      tg.add(pediment);
+    }
     tg.movable = false; // the tile and its dressing never move
     g.add(tg);
     tileTops.push(top);
@@ -365,7 +387,8 @@ export function buildBoard(c: Cfg, t: Theme): void {
       else if (kind < 0.85) b = paperHouse(bw, h + 0.06, bd, mixColor(p.ring, 0xffffff, 0.3), tint, Math.max(1, Math.round(h / 0.12)));
       else b = paperBuilding(bw, h, bd, tint);
     }
-    b.position.set(Math.cos(a) * r, -0.05, Math.sin(a) * r);
+    const x = Math.cos(a) * r;
+    b.position.set(canals && Math.abs(x) < 0.28 ? (x < 0 ? -0.30 : 0.30) : x, -0.05, Math.sin(a) * r);
     b.rotation.y = decor.next() * PI;
     b.movable = false;
     g.add(b);
@@ -385,8 +408,11 @@ export function buildBoard(c: Cfg, t: Theme): void {
   }
 
   // pawns
-  tokens.you = makeToken(p.token);
-  tokens.rival = c.rival ? makeToken(p.tokenRival) : null;
+  tokens.you = makeToken(p.token, c.pawnStyle);
+  if (c.rival || c.seats) tokens.rival = makeToken(p.tokenRival);
+  if (c.seats && c.seats.length >= 3) tokens.seat3 = makeToken(actorColor("seat3"));
+  if (c.seats && c.seats.length >= 4) tokens.seat4 = makeToken(actorColor("seat4"));
+  buildDie(g, c.dieSet ?? "ivory");
 
   // selection marker (grounded ring); it glows (and blooms) when bloom is on
   const mc = new Color(p.accent);
@@ -397,7 +423,7 @@ export function buildBoard(c: Cfg, t: Theme): void {
   g.add(marker);
 
   applyEnv(g);
-  if (lastState && lastState.cfg.id === c.id) syncState(lastState, null, true);
+  if (restore && lastState) syncState(lastState, null, true);
   setSelection(selection);
 }
 
@@ -415,9 +441,32 @@ function applyEnv(g: Group): void {
   });
 }
 
-function makeToken(color: number): Token {
+function makeToken(color: number, style: PawnStyle = "pawn"): Token {
   const g = new Group();
-  if (detailed() && look) {
+  if (style === "tram") {
+    const coach = new Mesh(new BoxGeometry(0.22, 0.15, 0.115), paperMat(color, 0.55));
+    coach.position.y = 0.115;
+    g.add(coach);
+    const roof = new Mesh(new BoxGeometry(0.247, 0.034, 0.137), paperMat(mixColor(color, 0xffffff, 0.42), 0.65));
+    roof.position.y = 0.202;
+    g.add(roof);
+    for (const x of [-0.066, 0, 0.066]) for (const side of [-1, 1]) {
+      const window = new Mesh(new BoxGeometry(0.039, 0.049, 0.007), paperMat(0xffefd0, 0.7));
+      window.position.set(x, 0.132, side * 0.060);
+      g.add(window);
+    }
+  } else if (style === "sailboat") {
+    const hull = new Mesh(new BoxGeometry(0.20, 0.053, 0.12), paperMat(color, 0.55));
+    hull.position.y = 0.049;
+    g.add(hull);
+    const sailGeometry = new BufferGeometry();
+    sailGeometry.setAttribute("position", new BufferAttribute(new Float32Array([-0.079, 0.080, 0, 0.075, 0.080, 0, 0.005, 0.246, 0]), 3));
+    sailGeometry.computeVertexNormals();
+    const sail = new Mesh(sailGeometry, paperMat(mixColor(color, 0xffffff, 0.32), 0.55));
+    sail.material.side = DoubleSide;
+    sail.rotation.y = -0.32;
+    g.add(sail);
+  } else if (detailed() && look) {
     // lacquered wooden pawn: smooth cone body, ball head, clear-coat shine on High and Ultra
     const kind = look.budget.material;
     const lacquer = kind === "physical"
@@ -444,18 +493,72 @@ function makeToken(color: number): Token {
   return tk;
 }
 
+function buildCanal(g: Group, p: Palette): void {
+  const water = new Mesh(new BoxGeometry(0.47, 0.014, 1.93), paperMat(mixColor(0x2c8ba5, p.sky, 0.12), 0.47));
+  water.position.y = -0.049;
+  water.receiveShadow = true;
+  g.add(water);
+  for (const x of [-0.247, 0.247]) {
+    const quay = new Mesh(new BoxGeometry(0.056, 0.045, 1.93), paperMat(p.edge, 0.83));
+    quay.position.set(x, -0.034, 0);
+    g.add(quay);
+  }
+  for (const z of [-0.55, 0.56]) {
+    const bridge = new Mesh(new BoxGeometry(0.62, 0.065, 0.17), paperMat(mixColor(p.ring, p.accent, 0.28), 0.85));
+    bridge.position.set(0, 0.006, z);
+    bridge.castShadow = true;
+    g.add(bridge);
+    for (const side of [-1, 1]) {
+      const rail = new Mesh(new BoxGeometry(0.59, 0.027, 0.019), paperMat(p.accent, 0.68));
+      rail.position.set(0, 0.052, z + side * 0.065);
+      g.add(rail);
+    }
+  }
+}
+
+const PIP_LAYOUT = [[3], [0, 6], [0, 3, 6], [0, 1, 5, 6], [0, 1, 3, 5, 6], [0, 1, 2, 4, 5, 6]];
+function buildDie(g: Group, style: DieSet): void {
+  const colors: Record<DieSet, [number, number]> = {
+    ivory: [0xeee2cb, 0x33342e], copper: [0xb46340, 0xffedba], ink: [0x334a89, 0xe6eeff],
+  };
+  const [body, pip] = colors[style];
+  const die = new Group();
+  die.position.set(0, 0, 0.28); // in the middle: never over a tile
+  die.rotation.y = -0.25;
+  const cube = new Mesh(new BoxGeometry(0.205, 0.205, 0.205), paperMat(body, 0.65));
+  cube.position.y = 0.045;
+  cube.castShadow = true;
+  die.add(cube);
+  const dotMat = paperMat(pip, 0.85);
+  for (const [x, z] of [[-1, -1], [1, -1], [-1, 0], [0, 0], [1, 0], [-1, 1], [1, 1]] as const) {
+    const dot = new Mesh(new CircleGeometry(0.017, seg(14)), dotMat);
+    dot.rotation.x = -PI / 2;
+    dot.position.set(x * 0.056, 0.148, z * 0.056);
+    die.add(dot);
+    diePips.push(dot);
+  }
+  g.add(die);
+  showDie(dieValue);
+}
+export function showDie(value: number): void {
+  dieValue = value;
+  const pips = PIP_LAYOUT[value - 1] ?? [];
+  diePips.forEach((dot, i) => { dot.visible = pips.includes(i); });
+}
+
 // ---------------------------------------------------------------- state sync
-function tokenWorldPos(idx: number, lane: "you" | "rival"): { x: number; z: number } {
+function tokenWorldPos(idx: number, lane: Actor): { x: number; z: number } {
   const pos = Game.tilePos(cfg!, idx);
-  const off = lane === "rival" ? 0.09 : (cfg!.rival ? -0.09 : 0);
+  const n = cfg!.seats?.length ?? (cfg!.rival ? 2 : 1);
+  const off = (actors.indexOf(lane) - (n - 1) / 2) * 0.18;
   const px = -Math.sin(pos.angle), pz = Math.cos(pos.angle);
   return { x: pos.x + px * off, z: pos.z + pz * off };
 }
 
 const owned = new Map<string, Group>();
-function applyOwnership(state: State, idx: number, who: "you" | "rival", instant: boolean): void {
+function applyOwnership(state: State, idx: number, who: Actor, instant: boolean): void {
   const k = `${idx}_${who}`;
-  const level = (who === "you" ? state.you.props : state.rival!.props)[idx]!;
+  const level = state[who]!.props[idx]!;
   const existing = owned.get(k);
   if (existing && existing.userData.level === level) return;
   if (existing) {
@@ -464,7 +567,7 @@ function applyOwnership(state: State, idx: number, who: "you" | "rival", instant
     owned.delete(k);
   }
   const pos = Game.tilePos(state.cfg, idx);
-  const col = who === "you" ? palette!.token : palette!.tokenRival;
+  const col = actorColor(who);
   const h = FRAMING.PROP_H + (level - 1) * FRAMING.BUILD_STEP;
   const b = detailed()
     ? paperHouse(FRAMING.PROP_W, h + 0.04, FRAMING.PROP_D, mixColor(col, 0xffffff, 0.45), col, level)
@@ -489,7 +592,7 @@ export function clearOwnership(): void {
   owned.clear();
 }
 
-function moveToken(who: "you" | "rival", tileIdx: number, instant: boolean): void {
+function moveToken(who: Actor, tileIdx: number, instant: boolean): void {
   const tk = tokens[who];
   if (!tk || tk.tile === tileIdx) return;
   tk.from = tk.tile < 0 ? tileIdx : tk.tile;
@@ -498,7 +601,7 @@ function moveToken(who: "you" | "rival", tileIdx: number, instant: boolean): voi
   tk.t = instant || tk.from === tk.to ? 1 : 0;
   if (tk.t >= 1) placeToken(tk, who);
 }
-function placeToken(tk: Token, who: "you" | "rival"): void {
+function placeToken(tk: Token, who: Actor): void {
   const p = tokenWorldPos(tk.tile, who);
   tk.group.position.set(p.x, 0, p.z);
 }
@@ -508,12 +611,16 @@ export function syncState(state: State, events: Ev[] | null, instant: boolean): 
   lastState = state;
   if (!board || !cfg || state.cfg.id !== cfg.id) return;
   const inst = reducedMotion || instant;
-  for (const k of Object.keys(state.you.props)) applyOwnership(state, +k, "you", inst);
-  if (state.rival) for (const k of Object.keys(state.rival.props)) applyOwnership(state, +k, "rival", inst);
-  moveToken("you", state.you.pos, inst);
-  if (state.rival && tokens.rival) moveToken("rival", state.rival.pos, inst);
+  for (const who of Rules.actorIds(state)) {
+    const seat = state[who]!;
+    for (const k of Object.keys(seat.props)) applyOwnership(state, +k, who, inst);
+    moveToken(who, seat.pos, inst);
+  }
   for (const ev of events ?? []) {
+    if (ev.type === "roll" && typeof ev.die === "number") showDie(ev.die);
     if (ev.type === "buy" || ev.type === "build") burst(ev.tile != null ? ev.tile : state.you.pos, 0xffe08a);
+    if (ev.type === "shutdown" && ev.tile != null) burst(ev.tile, 0xe07b55);
+    if (ev.type === "heist" && ev.who === "you") burst(state.you.pos, 0xffe08a);
     if (ev.type === "bonus" || ev.type === "lap") burst(state.you.pos, 0xfff0a0);
     if (ev.type === "page-complete") { burst(state.you.pos, 0xffc46a, 2); camShake = reducedMotion ? 0 : 0.012; }
     if (ev.type === "win") { burst(state.you.pos, 0xffffff, 3); camShake = reducedMotion ? 0 : 0.02; }
@@ -539,7 +646,7 @@ function burst(tileIdx: number, color: number, power = 1): void {
 
 /** Fast-forward: every animation in its end state. */
 export function settle(): void {
-  for (const who of ["you", "rival"] as const) { const tk = tokens[who]; if (tk) { tk.t = 1; placeToken(tk, who); } }
+  for (const who of actors) { const tk = tokens[who]; if (tk) { tk.t = 1; placeToken(tk, who); } }
   for (const b of growing) { stopTweens(b); b.scale.set(1, 1, 1); }
   growing = [];
   for (const p of particles) { board?.remove(p.mesh); p.mat.dispose(); }
@@ -572,6 +679,15 @@ export function setHighlights(idxs: number[]): void {
     highlights.push(m);
   }
 }
+/** Each tile top's centre in window pixels, for the labels drawn over the board. */
+export function tileAnchors(): { idx: number; x: number; y: number }[] {
+  if (!renderer.camera || !board) return [];
+  const v = new Vector3();
+  return tileTops.map((top) => {
+    top.getWorldPosition(v).project(camera);
+    return { idx: top.userData.tileIdx as number, x: ((v.x + 1) / 2) * view.W, y: ((1 - v.y) / 2) * view.H };
+  });
+}
 const ray = new Raycaster();
 /** The tile under a window pixel (tile tops only), or null. */
 export function pick(x: number, y: number): number | null {
@@ -591,6 +707,10 @@ export function setPlayfield(x: number, y: number, w: number, h: number, W: numb
   if (Object.entries(next).every(([k, v]) => Math.abs(v - (view as Record<string, number>)[k]!) < 0.5)) return;
   view = next;
   camera.aspect = view.w / view.h; // the browser build's canvas was the playfield
+  // The portrait viewport is taller than the common framing. Leave enough
+  // horizontal room for tiles on both sides to remain touchable.
+  const framingScale = Math.min(1, camera.aspect / 0.88);
+  camera.fov = 2 * Math.atan(Math.tan(FRAMING.FOV * PI / 360) / framingScale) * 180 / PI;
   camera.setViewOffset(view.w, view.h, -view.x, -view.y, view.W, view.H);
   camera.updateProjectionMatrix();
 }
@@ -630,14 +750,14 @@ export function applyLook(next: Look): void {
   } : null;
   renderer.antialias = next.antialias;
   renderer.motionBlur = next.bloom !== null ? { intensity: 0.25, samples: 8, maxPixels: 16, targetFps: 60, camera: false } : null;
-  if (cfg && theme) buildBoard(cfg, theme);
+  if (cfg && theme) buildBoard(cfg, theme, true);
 }
 export function setReducedMotion(on: boolean): void { reducedMotion = on; if (on) camShake = 0; }
 /** High-visibility district colours; rebuilds the board. */
 export function setPaletteHC(on: boolean): void {
   if (paletteHC === on) return;
   paletteHC = on;
-  if (cfg && theme) buildBoard(cfg, theme);
+  if (cfg && theme) buildBoard(cfg, theme, true);
 }
 /** Leaves the round: nothing on the table. */
 export function clear(): void { disposeBoard(); cfg = null; theme = null; lastState = null; selection = null; }
@@ -649,7 +769,7 @@ export function update(dtIn: number): void {
   if (reducedMotion) dt = Math.min(dt, 0.05);
   const moving = !reducedMotion;
   if (moving) time += dt;
-  for (const who of ["you", "rival"] as const) {
+  for (const who of actors) {
     const tk = tokens[who];
     if (!tk || !cfg) continue;
     if (tk.t < 1) {

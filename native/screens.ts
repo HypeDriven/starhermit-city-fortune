@@ -39,12 +39,13 @@ import { Content as C, Game as G, Rules as R, Store as S } from "./classic.ts";
 import { tr, N } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import * as render from "./render.ts";
+import { drawOnlineLobby } from "./online.ts";
 import {
-  app, achievementName, build, buildLegal, buy, cfgName, closeOverlay, confirmPending, copyInvite,
-  describeRules, describeSelection, doHint, doUndo, elapsedMs, fmtCoins, fmtTime, leaveRound, lesson, lessonCompleted, log,
-  nextJourney, openDaily, openOverlay, openSetup, pageName, pauseGame, presenting, progress, resumeGame, retry, roll, selectTile,
-  selectedTile, sess, settings, signIn, skip, startFromSetup, startGame, startLesson, tileKindLabel, tileLabel, toModes, toTitle,
-  today, topOverlay, totalStars, toastUp,
+  app, actorName, answerTrade, cancelTrade, achievementName, build, buildLegal, buy, cfgName, closeOverlay, configuredSetup, confirmPending, copyInvite, goOnline,
+  describeRules, describeSelection, doHint, doUndo, elapsedMs, eventText, fmtCoins, fmtDeadline, fmtTime, leaveRound, lesson, lessonCompleted, log,
+  nextJourney, openDaily, openOverlay, openSetup, openTrade, pageName, pauseGame, playerForBoard, presenting, progress, resumeGame, retry, roll, selectTile, sendTrade, stickerName,
+  selectedTile, sess, settings, signIn, skip, taxi, startFromSetup, startGame, startLesson, tileKindLabel, tileLabel, toModes, toTitle,
+  today, topOverlay, totalStars, toastUp, waitingForOnlineTurn,
 } from "./main.ts";
 import { PAPER } from "./style.ts";
 
@@ -221,6 +222,7 @@ function drawScreensImmediate(): void {
     case "modes": modesScreen(L); break;
     case "game": if (sess) gameScreen(L); break;
     case "results": resultsScreen(L); break;
+    case "online": screen("online", L, 530, (w) => drawOnlineLobby(w, toTitle), false); break;
   }
   overlays(L);
   captionStrip(L, playing);
@@ -269,6 +271,7 @@ function titleScreen(L: Layout): void {
     para(platform.signedIn() ? tr("Playing as {name} — connected to the platform.", { name: platform.displayName() }) : tr("Offline — progress is stored on this device."), w, "muted", "account-line", true);
     if (app.signedOut && !platform.signedIn()) para(tr("starhermit.signedOut"), w, "small", "signed-out", true);
     const nav: Btn[] = [
+      { id: "btn-title-online", text: tr("Online table"), act: goOnline },
       { id: "btn-title-boards", text: tr("Leaderboards"), act: () => openOverlay("boards") },
       { id: "btn-title-achievements", text: tr("Achievements"), act: () => openOverlay("achievements") },
       { id: "btn-title-settings", text: tr("Settings"), act: () => openOverlay("settings") },
@@ -277,9 +280,10 @@ function titleScreen(L: Layout): void {
     if (platform.inviteLink()) nav.push({ id: "btn-title-invite", text: tr("starhermit.invite"), act: () => void copyInvite() });
     if (!platform.signedIn()) nav.push({ id: "btn-title-signin", text: tr("starhermit.signIn"), style: ["btn", "btn-primary"], act: signIn });
     flow("title-nav", nav, w);
-  }, true, keyArt && L.lh > 420 ? (pw) => {
+  }, true, L.lh > 420 ? (pw) => {
     const ah = Math.min(L.lh * (L.lh <= 600 ? 0.24 : L.lw <= 560 ? 0.26 : 0.38), 300, pw * 9 / 16);
-    art("title-art", keyArt, pw, ah, 0.62);
+    if (keyArt) art("title-art", keyArt, pw, ah, 0.62);
+    else ui.column("title-art-wait", () => undefined, { width: pw, height: ah, padding: 0 });
   } : undefined);
 }
 
@@ -293,6 +297,9 @@ function modesScreen(L: Layout): void {
   const p = progress();
   screen("modes", L, 900, (w) => {
     heading(L.lw <= 560 ? "h1-small" : "h1", tr("Choose a mode"), w, "modes-h");
+    // The next unfinished journey stage: where to start, or carry on.
+    const nextUp = C.JOURNEY.find((lv) => !(p.journeyStars[lv.id] || 0));
+    if (nextUp) button({ id: "btn-modes-next", text: tr("Next: {name}", { name: tr(nextUp.name) }), style: ["btn", "btn-primary"], act: () => openSetup(nextUp, "journey") });
     const cols = Math.max(1, Math.min(3, Math.floor((w + 18) / (220 + 18))));
     const cw = (w - 18 * (cols - 1)) / cols;
     const journey = (): unknown => ui.column("journey-col", () => {
@@ -317,6 +324,9 @@ function modesScreen(L: Layout): void {
       });
     }, { width: cw, spacing: 6 });
     const practice = (): unknown => ui.column("practice-col", () => {
+      heading("h2", tr("City tables"), cw);
+      listButton("mode-pass-play", tr("Pass and play"), cw, () => openSetup(C.PRACTICE[0]!, "practice", 3));
+      listButton("mode-shared-album", tr("Shared album"), cw, () => openSetup(C.PRACTICE[0]!, "practice", 6));
       heading("h2", tr("Practice"), cw);
       C.PRACTICE.forEach((pr, i) => listButton(`practice-${i}`, tr(pr.name), cw, () => openSetup(pr, "practice")));
       heading("h2", tr("Learn"), cw);
@@ -325,7 +335,7 @@ function modesScreen(L: Layout): void {
         listButton(`lesson-${i}`, tr(ls.title), cw, () => startLesson(ls), done ? () => glyph("check", 14, PAPER.ink, tr("unlocked")) : undefined);
       });
     }, { width: cw, spacing: 6 });
-    const parts = [journey, daily, practice];
+    const parts = cols >= 3 ? [journey, daily, practice] : [practice, daily, journey];
     for (let i = 0; i < parts.length; i += cols) {
       ui.row(`modes-r${i}`, () => { for (const fn of parts.slice(i, i + cols)) fn(); }, { spacing: 18, align: "start", width: w });
     }
@@ -337,9 +347,10 @@ function modesScreen(L: Layout): void {
 let logLen = 0;
 function albumRail(w: number): void {
   const s = sess!.state;
-  heading("h2", tr("Album"), w, "hud-objective");
+  const current = playerForBoard(s);
+  heading("h2", s.cfg.sharedAlbum ? tr("Shared album") : tr("Album"), w, "hud-objective");
   for (const pg of s.cfg.album) {
-    const prog = G.pageProgress(s, pg);
+    const prog = G.pageProgress(s, pg, current);
     const text = pageName(pg) + ": " + Math.min(prog.have, prog.need) + "/" + prog.need + " (+" + pg.bonus + ")";
     const cls = prog.done ? (settings.colorPalette === "high-visibility" ? "page-done-hc" : "page-done") : "page";
     ui.row(`page-${pg.id}`, () => {
@@ -347,9 +358,17 @@ function albumRail(w: number): void {
       para(text, w - (prog.done ? 20 : 0), cls + "-text");
     }, { spacing: 6, align: "center", width: w, style: cls });
   }
-  if (s.rival) {
+  if (s.seats) {
+    for (const id of s.seats) {
+      para(tr("{name}: {coins}, {n} deeds", { name: actorName(s, id), coins: fmtCoins(s[id]!.coins), n: Object.keys(s[id]!.props).length }), w, "muted", `seat-coins-${id}`);
+    }
+    const counts = s[current]!.collection;
+    const items = R.STICKER_IDS.filter((key) => counts?.[key]).map((key) => `${stickerName(key)} ×${counts![key]}`);
+    if (items.length) para(items.join(" · "), w, "body", "seat-stickers");
+  } else if (s.rival) {
     const nProps = Object.keys(s.rival.props).length;
     para(tr(nProps === 1 ? "{name}: {coins}, {n} property" : "{name}: {coins}, {n} properties", { name: s.rival.name, coins: fmtCoins(s.rival.coins), n: nProps }), w, "muted", "hud-rival");
+    if (R.rivalGoal(s.cfg)) para(`${s.rival.name} — ${tr("Property portfolio")}: ${nProps}/${R.rivalGoal(s.cfg)}`, w, "muted", "hud-rival-goal");
   }
 }
 function newsRail(w: number, h: number): void {
@@ -364,13 +383,19 @@ function newsRail(w: number, h: number): void {
 }
 function statusItems(): { id: string; text: string; clock?: boolean }[] {
   const s = sess!.state, cfg = s.cfg;
+  const current = playerForBoard(s);
+  const phase = s.terminal ? tr("Round over") : s.phase === "buy" ? tr("Decide: buy or skip") : s[current]!.skipRoll ? tr("Your next roll is skipped.") : tr("Your turn — roll");
   const items: { id: string; text: string; clock?: boolean }[] = [
-    { id: "hud-phase", text: s.terminal ? tr("Round over") : s.phase === "buy" ? tr("Decide: buy or skip") : tr("Your turn — roll") },
+    { id: "hud-phase", text: s.seats && !s.terminal ? tr("{name}’s turn", { name: actorName(s, R.activeActor(s)) }) : phase },
     { id: "hud-turn", text: cfg.turnLimit ? tr("Turn {n} / {limit}", { n: s.turn + 1, limit: cfg.turnLimit }) : tr("Turn {n}", { n: s.turn + 1 }) },
   ];
-  if (cfg.timeLimitSec) items.push({ id: "hud-timer", text: fmtTime(cfg.timeLimitSec * 1000 - elapsedMs()), clock: true });
-  items.push({ id: "hud-coins", text: fmtCoins(s.you.coins) });
-  items.push({ id: "hud-score", text: tr("Score {n}", { n: R.currentScore(s) }) });
+  if (app.onlineSeat && app.onlineDeadline) items.push({ id: "hud-timer", text: fmtDeadline(app.onlineDeadline - platform.nowMs()), clock: true });
+  else if (cfg.timeLimitSec) items.push({ id: "hud-timer", text: fmtTime(cfg.timeLimitSec * 1000 - elapsedMs()), clock: true });
+  if (cfg.map === "canals") items.push({ id: "hud-map", text: tr(C.MAPS[1]!.name) });
+  if (app.lastRoll !== null) items.push({ id: "hud-die", text: tr("Last roll: {n}", { n: app.lastRoll }) });
+  items.push({ id: "hud-coins", text: fmtCoins(s[current]!.coins) });
+  if (s.seats) items.push({ id: "hud-pages", text: tr("Album pages: {n}/{total}", { n: Object.keys(R.completedPages(s, current)).length, total: cfg.album.length }) });
+  else items.push({ id: "hud-score", text: tr("Score {n}", { n: R.currentScore(s) }) });
   return items;
 }
 function statusRow(w: number): void {
@@ -379,7 +404,7 @@ function statusRow(w: number): void {
   const rows: typeof items[] = [[]];
   let used = 0;
   for (const it of items) {
-    const iw = textWidth(it.text, "status-item") + (it.clock ? 20 : 0);
+    const iw = textWidth(it.text, "status-item") + (it.clock || it.id === "hud-phase" && sess?.state.seats ? 20 : 0);
     if (rows[rows.length - 1]!.length && used + 14 + iw > inner) { rows.push([]); used = 0; }
     used += (rows[rows.length - 1]!.length ? 14 : 0) + iw;
     rows[rows.length - 1]!.push(it);
@@ -388,7 +413,13 @@ function statusRow(w: number): void {
     rows.forEach((row, ri) => ui.row(`status-r${ri}`, () => {
       for (const it of row) {
         if (it.clock) ui.row(`${it.id}-row`, () => { glyph("clock", 15, PAPER.ink, tr("Time left")); ui.style(__l10nStyle("status-item")).id(it.id).label(it.text); }, { spacing: 4, align: "center" });
-        else ui.style(__l10nStyle("status-item")).id(it.id).label(it.text);
+        else if (it.id === "hud-phase" && sess?.state.seats && !sess.state.terminal) {
+          ui.row("active-seat-marker", () => {
+            const color = `#${render.actorColor(R.activeActor(sess!.state)).toString(16).padStart(6, "0")}`;
+            ui.style(__l10nStyle({ text: { color } })).label("●");
+            ui.style(__l10nStyle("status-item")).id(it.id).label(it.text);
+          }, { spacing: 4, align: "center" });
+        } else ui.style(__l10nStyle("status-item")).id(it.id).label(it.text);
       }
     }, { spacing: 14, align: "center" }));
   }, { style: "status-row", width: w, spacing: 2 });
@@ -396,18 +427,20 @@ function statusRow(w: number): void {
 function trayButtons(L: Layout): Btn[] {
   const s = sess!.state;
   const over = !!s.terminal;
-  const lock = presenting || over || !!app.overlays.length;
+  const lock = presenting || over || !!app.overlays.length || !!s.trade || waitingForOnlineTurn(s);
   const list: Btn[] = [
-    { id: "btn-roll", text: tr("Roll"), style: ["btn", "btn-primary"], disabled: lock || s.phase !== "roll", act: roll },
+    { id: "btn-roll", text: s[playerForBoard(s)]!.skipRoll ? tr("Skip turn") : tr("Roll"), style: ["btn", "btn-primary"], disabled: lock || s.phase !== "roll", act: roll },
     { id: "btn-buy", text: confirmPending === "buy" ? tr("Confirm buy") : tr("Buy"), disabled: lock || s.phase !== "buy", act: buy },
     { id: "btn-skip", text: tr("Skip"), disabled: lock || s.phase !== "buy", act: skip },
     { id: "btn-build", text: confirmPending && confirmPending.startsWith("build") ? tr("Confirm build") : tr("Build"), disabled: lock || s.phase !== "roll" || !buildLegal(selectedTile), act: build },
+    ...(s.cfg.taxi && !s.seats ? [{ id: "btn-taxi", text: `${tr("Taxi")} ${R.taxiFare(s)}`, disabled: lock || !R.canTaxi(s, selectedTile), act: taxi }] : []),
     { id: "btn-undo", text: tr("Undo"), disabled: lock || !s.cfg.mechanics.undo || !sess!.undoStack.length, act: doUndo },
     { id: "btn-hint", text: tr("Hint"), disabled: lock || !s.cfg.mechanics.hint, act: doHint },
     glyphButton("btn-pause", tr("Pause"), "pause", pauseGame),
     glyphButton("btn-friends", tr("Friends"), "smile", () => openOverlay("friends", "btn-friends-close")),
     glyphButton("btn-mirror-toggle", tr("Toggle board list"), "menu", () => platform.setSetting("boardMirror", !settings.boardMirror)),
   ];
+  if (s.seats && s.seats.filter((id) => !s[id]!.bot).length > 1) list.push({ id: "btn-trade", text: tr("Trade stickers"), disabled: lock || s.phase !== "roll", act: openTrade });
   if (!L.wide && !L.shortLand) list.push({ id: "btn-album-toggle", text: tr("Album"), act: () => openOverlay("album", "btn-album-close") });
   if (!L.wide) list.push({ id: "btn-news-toggle", text: tr("News"), act: () => openOverlay("news", "btn-news-close") });
   return list;
@@ -435,12 +468,11 @@ function mirrorText(i: number): string {
   if (parts[0] === parts[1]) parts.pop();
   if (t.t === "prop") {
     const owner = R.ownerOf(s, i);
-    if (owner === "you") parts.push(tr("owned by you, level {n}", { n: s.you.props[i]! }));
-    else if (owner) parts.push(tr("owned by {name}, level {n}", { name: s.rival!.name, n: s.rival!.props[i]! }));
+    if (owner === playerForBoard(s)) parts.push(tr("owned by you, level {n}", { n: s[owner]!.props[i]! }));
+    else if (owner) parts.push(tr("owned by {name}, level {n}", { name: actorName(s, owner), n: s[owner]!.props[i]! }));
     else parts.push(tr("unowned, {coins}", { coins: fmtCoins(t.price) }));
   }
-  if (s.you.pos === i) parts.push(tr("you are here"));
-  if (s.rival && s.rival.pos === i) parts.push(tr("{name} is here", { name: s.rival.name }));
+  for (const id of R.actorIds(s)) if (s[id]!.pos === i) parts.push(id === playerForBoard(s) ? tr("you are here") : tr("{name} is here", { name: actorName(s, id) }));
   return parts.join(", ");
 }
 function boardMirror(w: number, h: number): void {
@@ -449,7 +481,7 @@ function boardMirror(w: number, h: number): void {
     ui.column("board-mirror-col", () => {
       s.cfg.tiles.forEach((_t, i) => {
         const text = mirrorText(i);
-        const here = s.you.pos === i;
+        const here = s[playerForBoard(s)]!.pos === i;
         if (ui.style(__l10nStyle("mirror-tile"), __l10nStyle({ width: w - 24 }), __l10nStyle(here ? { text: { color: PAPER.accent, weight: "700" } } : null)).id(`tile-${i}`).button(text, {
           selected: selectedTile === i,
           content: () => ui.style(__l10nStyle(here ? "mirror-here" : "body"), __l10nStyle({ text: { size: 13.6 } })).paragraph(text, w - 44),
@@ -491,9 +523,20 @@ function gameScreen(L: Layout): void {
   // top of the centre column: the status row (phone portrait) and the lesson card
   let topH = 0;
   const showLesson = !!lesson && !app.lessonCardHidden;
-  if (L.phone || showLesson) {
+  const notice = app.cityNotice;
+  if (L.phone || showLesson || notice) {
     const r = ui.place("center-top", { anchor: "top-start", x: cx, y: pad }, () => {
       if (L.phone) statusRow(cw);
+      // Phones have no album rail: page progress stays on screen.
+      if (L.phone && sess) ui.column("phone-album", () => {
+        para(sess!.state.cfg.album.map((pg) => {
+          const prog = G.pageProgress(sess!.state, pg, playerForBoard(sess!.state));
+          return `${prog.done ? "✓ " : ""}${pageName(pg)} ${Math.min(prog.have, prog.need)}/${prog.need}`;
+        }).concat(R.rivalGoal(sess!.state.cfg) ? [`${sess!.state.rival!.name} ${Object.keys(sess!.state.rival!.props).length}/${R.rivalGoal(sess!.state.cfg)}`] : []).join(" · "), cw - 22, "status-item", "phone-album-text", true);
+      }, { style: "status-row", width: cw });
+      if (notice) ui.column("city-notice", () => {
+        para(eventText(notice.event), Math.min(cw, 540) - 22, "status-item", "city-notice-text", true);
+      }, { style: "status-row", width: Math.min(cw, 540) });
       if (showLesson) ui.column("lesson-wrap", () => lessonCard(Math.min(cw, 620)), { width: cw, align: "center" });
     }, { width: cw, spacing: gap });
     topH = r.height / L.sc + gap;
@@ -524,6 +567,30 @@ function gameScreen(L: Layout): void {
   draw.rect(0, Y, X, Hd, bg);
   draw.rect(X + Wd, Y, f.width - X - Wd, Hd, bg);
   draw.strokeRoundRect(X, Y, Wd, Hd, 10 * L.sc, PAPER.line, Math.max(1, L.sc));
+  tileTags(L, X, Y, Wd, Hd);
+}
+
+/** A tag on every tile: its name, and price or owner; ★ marks a deed the album still needs. */
+function tileTags(L: Layout, X: number, Y: number, w: number, h: number): void {
+  if (!sess || app.overlays.length) return;
+  const st = sess.state;
+  const me = playerForBoard(st);
+  const size = (L.phone ? 9 : 12) * L.sc;
+  const needed = new Set(st.cfg.album.filter((pg) => pg.type === "district" && !G.pageProgress(st, pg, me).done).map((pg) => pg.d));
+  for (const a of render.tileAnchors()) {
+    const t = st.cfg.tiles[a.idx];
+    if (!t || t.t === "start") continue;
+    const owner = t.t === "prop" ? R.ownerOf(st, a.idx) : null;
+    const lines = [t.t === "prop" ? (!owner && needed.has(t.d) || owner && owner !== me && needed.has(t.d) ? "★ " : "") + tileLabel(t, a.idx) : tileKindLabel(t)];
+    if (t.t === "prop") lines.push(owner ? (owner === me ? "✓ " + tr("You") : actorName(st, owner)) : String(t.price));
+    const bw = Math.max(...lines.map((s) => draw.measureText(s, { size }).width)) + 6 * L.sc;
+    const bh = lines.length * size * 1.25 + 3 * L.sc;
+    const x = Math.min(X + w - bw, Math.max(X, a.x - bw / 2));
+    const y = Math.min(Y + h - bh, Math.max(Y, a.y));
+    draw.roundRect(x, y, bw, bh, 4 * L.sc, PAPER.bg);
+    if (owner) draw.strokeRoundRect(x, y, bw, bh, 4 * L.sc, `#${render.actorColor(owner).toString(16).padStart(6, "0")}`, 2 * L.sc);
+    lines.forEach((s, i) => draw.text(s, x + bw / 2, y + 2 * L.sc + i * size * 1.25, { size, color: PAPER.ink, align: "center" }));
+  }
 }
 
 // ------------------------------------------------------------------ results
@@ -531,6 +598,25 @@ function resultsScreen(L: Layout): void {
   const r = app.results;
   if (!r) { toTitle(); return; }
   const s = r.s;
+  if (s.seats) {
+    const winners = s.terminal?.winners ?? [];
+    const names = winners.map((id) => actorName(s, id)).join(" & ");
+    screen("table-results", L, 580, (w) => {
+      heading("h1-small", winners.length ? tr("Album complete!") : tr("Round over"), w, "results-headline", true);
+      if (names) para(tr("Winner: {name}", { name: names }), w, "body", "table-winner", true);
+      for (const id of s.seats!) {
+        if (s.cfg.sharedAlbum && s[id]!.bot) continue;
+        const count = Object.keys(R.completedPages(s, id)).length;
+        para(tr("{name}: {n}/{total} album pages", { name: actorName(s, id), n: count, total: s.cfg.album.length }), w, "body", `table-result-${id}`, true);
+      }
+      flow("table-results-actions", [
+        { id: "btn-results-retry", text: tr("Retry"), act: retry },
+        { id: "btn-results-menu", text: tr("Modes"), act: toModes },
+        { id: "btn-results-title", text: tr("Title"), act: toTitle },
+      ], w);
+    }, true);
+    return;
+  }
   const won = !!s.terminal?.won;
   screen("results", L, 640, (w) => {
     heading(L.lw <= 560 ? "h1-small" : "h1", won ? tr("Album complete!") : tr("Round over"), w, "results-headline", true);
@@ -540,6 +626,7 @@ function resultsScreen(L: Layout): void {
       "turn-limit": tr("The turn limit ran out."),
       "time-up": tr("The clock ran out."),
       resigned: tr("You resigned."),
+      "rival-album": tr("Winner: {name}", { name: s.rival?.name ?? "" }),
     };
     para(reasons[s.terminal?.reason ?? ""] ?? "", w, "body", "results-reason", true);
     const bw = Math.min(w, 360);
@@ -599,6 +686,13 @@ function overlays(L: Layout): void {
       case "achievements": achievementsDialog(L); break;
       case "boards": boardsDialog(L); break;
       case "friends": friendsDialog(L); break;
+      case "handoff":
+        if (sess) dialogFrame("overlay-handoff", L, 420, (w) => {
+          heading("h2", tr("Pass the device to {name}", { name: actorName(sess!.state, R.activeActor(sess!.state)) }), w);
+          button({ id: "btn-next-seat", text: tr("Ready"), style: ["btn", "btn-primary"], act: () => closeOverlay("handoff") }, w);
+        });
+        break;
+      case "trade": tradeDialog(L); break;
       case "album":
         if (!sess) { closeOverlay(); break; }
         dialogFrame("drawer-album", L, 320, (w) => {
@@ -616,19 +710,87 @@ function overlays(L: Layout): void {
     }
   }
 }
+
+function tradeDialog(L: Layout): void {
+  const s = sess?.state;
+  if (!s?.seats) { closeOverlay("trade"); return; }
+  dialogFrame("overlay-trade", L, 480, (w) => {
+    heading("h2", tr("Trade stickers"), w);
+    const offer = s.trade;
+    if (offer) {
+      para(tr("{from} offers {give} to {to} for {want}.", {
+        from: actorName(s, offer.from), to: actorName(s, offer.to), give: stickerName(offer.give), want: stickerName(offer.want),
+      }), w, "body");
+      const buttons: Btn[] = [];
+      if (app.onlineSeat === null || app.onlineSeat === offer.to) {
+        buttons.push({ id: "btn-trade-accept", text: tr("Accept trade"), style: ["btn", "btn-primary"], act: () => answerTrade(true) });
+        buttons.push({ id: "btn-trade-decline", text: tr("Decline trade"), act: () => answerTrade(false) });
+      }
+      if (app.onlineSeat === null || app.onlineSeat === offer.from) buttons.push({ id: "btn-trade-cancel", text: tr("Cancel"), act: cancelTrade });
+      flow("trade-answer", buttons, w);
+      return;
+    }
+    const from = R.activeActor(s);
+    const targets = s.seats!.filter((id) => id !== from && !s[id]!.bot);
+    if (!app.tradeTo || !targets.includes(app.tradeTo)) app.tradeTo = targets[0] ?? null;
+    const target = app.tradeTo;
+    if (targets.length && target) {
+      selectRow("trade-to", tr("Trade with"), w, targets.indexOf(target), targets.map((id) => actorName(s, id)), (i) => { app.tradeTo = targets[i] ?? null; });
+      const holdings = s[target]!.collection;
+      const duplicates = R.STICKER_IDS.filter((key) => (s[from]!.collection?.[key] ?? 0) > 1
+        && R.STICKER_IDS.some((other) => other !== key && (holdings?.[other] ?? 0) > 0));
+      if (!app.tradeGive || !duplicates.includes(app.tradeGive)) app.tradeGive = duplicates[0] ?? null;
+      const requests = R.STICKER_IDS.filter((key) => (holdings?.[key] ?? 0) > 0 && key !== app.tradeGive);
+      if (!app.tradeWant || !requests.includes(app.tradeWant)) app.tradeWant = requests[0] ?? null;
+      if (app.tradeGive && app.tradeWant) {
+        selectRow("trade-give", tr("Give a duplicate"), w, duplicates.indexOf(app.tradeGive), duplicates.map(stickerName), (i) => { app.tradeGive = duplicates[i] ?? null; });
+        selectRow("trade-want", tr("Ask for"), w, requests.indexOf(app.tradeWant), requests.map(stickerName), (i) => { app.tradeWant = requests[i] ?? null; });
+      } else para(tr("Collect a duplicate and choose a different sticker the other player holds."), w, "muted");
+    }
+    flow("trade-compose", [
+      { id: "btn-trade-offer", text: tr("Offer trade"), style: ["btn", "btn-primary"], disabled: !app.tradeGive || !app.tradeWant || !app.tradeTo, act: sendTrade },
+      { id: "btn-trade-close", text: tr("Close"), act: () => closeOverlay("trade") },
+    ], w);
+  }, cancelTrade);
+}
+
 function setupDialog(L: Layout): void {
-  const cfg = app.setupCfg;
+  const cfg = configuredSetup();
   if (!cfg) { closeOverlay(); return; }
   const mode = app.setupMode;
   dialogFrame("overlay-setup", L, 560, (w) => {
     heading("h2", cfgName(cfg), w, "setup-title");
+    const mapName = tr(C.MAPS.find((map) => map.id === app.setupMap)!.name);
+    if (mode === "practice") {
+      const formats = [tr("One rival"), tr("Two rivals"), tr("Three rivals"), tr("2 players · pass and play"), tr("3 players · pass and play"), tr("4 players · pass and play"), tr("2 players · shared album")];
+      if (L.phone) {
+        para(tr("Table format"), w, "field-label");
+        app.setupTable = ui.id("setup-table").select(tr("Table format"), app.setupTable, formats);
+      } else selectRow("setup-table", tr("Table format"), w, app.setupTable, formats, (i) => { app.setupTable = i; });
+      const feature = C.featuredMap(today());
+      selectRow("setup-map", tr("City map"), w, C.MAPS.findIndex((map) => map.id === app.setupMap), C.MAPS.map((map) => tr(map.name)), (i) => {
+        const map = C.MAPS[i];
+        if (map) app.setupMap = map.id;
+      });
+      if (app.setupMap === feature) para(tr("Featured this month"), w, "muted");
+    } else if (mode === "daily") {
+      para(tr("City map: {map}", { map: mapName }), w, "muted");
+    }
+    selectRow("setup-token", tr("Token"), w, C.TOKENS.findIndex((token) => token.id === app.setupPawn), C.TOKENS.map((token) => tr(token.name)), (i) => {
+      const token = C.TOKENS[i];
+      if (token) app.setupPawn = token.id;
+    });
+    selectRow("setup-die", tr("Die set"), w, C.DIE_SETS.findIndex((die) => die.id === app.setupDie), C.DIE_SETS.map((die) => tr(die.name)), (i) => {
+      const die = C.DIE_SETS[i];
+      if (die) app.setupDie = die.id;
+    });
     const assists: string[] = [];
     if (cfg.mechanics.undo) assists.push(tr("Undo"));
     if (cfg.mechanics.hint) assists.push(tr("Hint"));
     const rows: [string, string][] = [
       [tr("Rules"), describeRules(cfg)],
       [tr("Expected duration"), cfg.par ? tr("~{n} min", { n: Math.ceil((cfg.par.timeSec || 420) / 60) }) : "—"],
-      [tr("Players"), cfg.rival ? tr("You vs {name} (local deterministic rival)", { name: cfg.rival.name }) : tr("Solo")],
+      [tr("Players"), cfg.seats ? tr("{n} seats", { n: cfg.seats.length }) : cfg.rival ? tr("You vs {name} (local deterministic rival)", { name: cfg.rival.name }) : tr("Solo")],
       [tr("Assists"), assists.join(" ") || tr("None")],
       [tr("Ranked"), mode === "daily" || mode === "challenge" ? tr("Yes") : tr("No (progress only)")],
     ];

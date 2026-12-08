@@ -1,0 +1,28 @@
+# viewport 390x844
+until 300 City Fortune
+frames 26
+touch =Play
+until 120 Choose a mode
+frames 16
+touch =Standard
+until 120 City map
+touch =City map
+until 100 Canal Crossing
+touch =Canal Crossing
+frames 14
+touch =Token
+until 100 Pocket Tram
+touch =Pocket Tram
+frames 14
+touch =Die set
+until 100 Indigo
+touch =Indigo
+frames 14
+save canal-kit-setup
+touch =Start
+until 120 Your turn
+expect Canal Crossing
+save canal-kit-board
+touch =Roll
+until 150 Last roll:
+save canal-kit-roll

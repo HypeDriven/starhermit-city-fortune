@@ -3,15 +3,17 @@
 // the platform serves. The engine leaves development files out of the package
 // (its default rules plus .starhermitignore). Run after every change, then
 // commit both files. STARHERMIT names the runtime (default: the published
-// 1.47.0 Linux runtime under ~/sh/runtime).
+// 1.57.0 Linux runtime under ~/sh/runtime).
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { platformSource } from './build-platform.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const fallback = join(homedir(), 'sh/runtime/1.55.0/starhermit-1.55.0-linux-x86_64/starhermit');
+const fallback = join(homedir(), 'sh/starhermit-engine-builds/rel-1.57.0/native/linux-x86_64/starhermit');
 const exe = process.env.STARHERMIT || (existsSync(fallback) ? fallback : null);
 if (!exe) { console.error('set STARHERMIT to the engine runtime'); process.exit(1); }
+writeFileSync(join(root, 'score-script.js'), platformSource());
 execFileSync(exe, ['package', '--web', '.'], { cwd: root, stdio: 'inherit' });

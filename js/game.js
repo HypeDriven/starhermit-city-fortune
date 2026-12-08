@@ -153,7 +153,7 @@
   function applyCommand(prevState, cmd) { return Rules.applyCommand(prevState, cmd); }
   function legalActions(state) { return Rules.legalActions(state); }
   function hint(state) { return Rules.hint(state); }
-  function pageProgress(state, page) { return Rules.pageProgress(state, page); }
+  function pageProgress(state, page, who) { return Rules.pageProgress(state, page, who); }
   function protectedDistricts(cfg) { return Rules.protectedDistricts(cfg); }
   function scoreTotal(s) { return s.score.total; }
 

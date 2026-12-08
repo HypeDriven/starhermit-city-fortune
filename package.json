@@ -5,7 +5,7 @@
   "private": true,
   "scripts": {
     "test": "npm run test:unit && npm run test:native",
-    "test:unit": "node tests/run-tests.js && node --test tests/save.test.mjs tests/i18n.test.mjs && node tools/validate.js",
+    "test:unit": "node tests/run-tests.js && node --test tests/*.test.mjs && node tools/validate.js",
     "test:native": "node tests/native.mjs",
     "test:browser": "node tools/browser-play.mjs .",
     "package": "node tools/package-web.mjs",

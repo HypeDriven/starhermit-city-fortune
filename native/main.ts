@@ -26,21 +26,22 @@ import "./classic.ts";
 import { frame, levelSettings, onFixedUpdate, onPreferencesChange, onRender, onResume, onStart, onSuspend, onUpdate, preferences, setFixedRate, setTargetFps, clipboard } from "starhermit:engine";
 import { onAction, onPointerButton, onTouch, primaryPointer, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
-import { onSessionEnded, onPlayerChange, requestSignIn } from "starhermit:platform";
+import { launchContext, onSessionEnded, onPlayerChange, requestSignIn } from "starhermit:platform";
 import {
   Content as C, Game as G, Rules as R, Store as S,
-  type Achievement, type BoardEntry, type Cfg, type Cmd, type Ev, type Lesson, type Page, type Session, type State, type Theme, type Tile,
+  type Achievement, type Actor, type BoardEntry, type Cfg, type CityMap, type Cmd, type DieSet, type Ev, type Lesson, type Page, type PawnStyle, type Session, type State, type Sticker, type TableSeat, type Theme, type Tile,
 } from "./classic.ts";
 import * as audio from "./audio.ts";
 import { tr, N, onLocaleChange } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import { lookFor } from "./quality.ts";
 import * as render from "./render.ts";
+import * as online from "./online.ts";
 import { drawScreens } from "./screens.ts";
 import { initStyles } from "./style.ts";
 
-export type ScreenName = "title" | "modes" | "game" | "results";
-export type OverlayName = "setup" | "pause" | "settings" | "help" | "achievements" | "boards" | "friends" | "album" | "news";
+export type ScreenName = "title" | "modes" | "game" | "results" | "online";
+export type OverlayName = "setup" | "pause" | "settings" | "help" | "achievements" | "boards" | "friends" | "album" | "news" | "handoff" | "trade";
 export type Mode = "journey" | "challenge" | "practice" | "daily" | "learn";
 export interface LogLine { text: () => string; warn: boolean }
 
@@ -54,8 +55,19 @@ export const app = {
   focusNext: null as string | null,
   setupCfg: null as Cfg | null,
   setupMode: "journey" as Mode,
+  setupMap: "city" as CityMap,
+  setupPawn: "pawn" as PawnStyle,
+  setupDie: "ivory" as DieSet,
+  setupTable: 0,
+  tradeTo: null as Actor | null,
+  tradeGive: null as Sticker | null,
+  tradeWant: null as Sticker | null,
+  onlineSeat: null as Actor | null,
+  onlineDeadline: 0,
+  lastRoll: null as number | null,
+  cityNotice: null as { event: Ev; until: number } | null,
   caption: null as { text: string; until: number } | null,
-  results: null as { s: State; entry: BoardEntry; unlocked: string[] } | null,
+  results: null as { s: State; entry: BoardEntry | null; unlocked: string[] } | null,
   lb: null as { state: "leaderboardPosting" | "leaderboardRank" | "leaderboardPosted" | "leaderboardNotPosted"; rank?: number | null } | null,
   boardRows: null as { name: string; score: string }[] | null,
   boardNote: "",
@@ -73,12 +85,15 @@ export let confirmPending: string | null = null;
 export const log: LogLine[] = [];
 let clockMs = 0;
 let suspended = false;
+let onlineRevision = -1;
+let latestOnline: { view: online.OnlineView; id: string } | null = null;
 const now = (): number => frame().time;
 
 // ------------------------------------------------------------------ text helpers
 export function districtName(d: string): string { return C.DISTRICTS[d] ? tr(C.DISTRICTS[d]!.label) : d; }
 export function tileLabel(t: Tile | undefined, i: number): string {
   if (!t) return "";
+  if (t.t === "heist") return tr("Canal Bank");
   if (t.t === "prop" && t.d) {
     const m = /(\d+)$/.exec(t.label || "");
     return tr("{district} {n}", { district: districtName(t.d), n: m ? m[1]! : "" });
@@ -90,7 +105,7 @@ export function tileKindLabel(t: Tile): string {
   const v = { n: t.amt ?? 0 };
   const map: Record<string, string> = {
     start: tr("Start"), prop: tr("property"), bonus: tr("bonus +{n}", v), toll: tr("toll −{n}", v),
-    card: tr("chance card"), sticker: tr("sticker"), park: tr("park"),
+    card: tr("chance card"), sticker: tr("sticker"), park: tr("park"), heist: tr("bank heist"),
   };
   return map[t.t] ?? t.t;
 }
@@ -98,6 +113,17 @@ export function pageName(pg: Page | undefined): string {
   if (!pg) return "";
   if (pg.type === "district" && pg.d) return tr("{district} set", { district: districtName(pg.d) });
   return tr(pg.name);
+}
+export function actorName(s: State, id: Actor): string {
+  return s[id]?.name || (id === "you" ? tr("You") : tr("Rival"));
+}
+export function stickerName(key: Sticker): string {
+  const titles: Record<Sticker, string> = { harbor: N("Harbor sticker"), garden: N("Garden sticker"), market: N("Market sticker"), lantern: N("Lantern sticker") };
+  return tr(titles[key]);
+}
+export function playerForBoard(s: State): Actor { return app.onlineSeat ?? R.activeActor(s); }
+export function waitingForOnlineTurn(s: State): boolean {
+  return app.onlineSeat !== null && (app.onlineSeat !== R.activeActor(s) || online.onlineWaiting());
 }
 export function cfgName(cfg: Cfg | null): string {
   if (!cfg) return "";
@@ -108,6 +134,11 @@ export function fmtCoins(n: number): string { return tr("{n} coins", { n }); }
 export function fmtTime(ms: number): string {
   const s = Math.max(0, Math.ceil(ms / 1000));
   return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+export function fmtDeadline(ms: number): string {
+  const seconds = Math.floor(Math.max(0, ms) / 1000);
+  if (seconds < 3600) return fmtTime(ms);
+  return `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 export function describeRules(cfg: Cfg): string {
   const n = cfg.album.length;
@@ -163,39 +194,87 @@ export function closeOverlay(name?: OverlayName): void {
   app.openedFrame = frame().frame;
 }
 export function toTitle(): void {
+  detachOnline();
   sess = null; lesson = null;
   app.overlays = [];
   render.clear();
   showScreen("title", "btn-play");
 }
 export function toModes(): void {
+  detachOnline();
   app.overlays = [];
   if (app.screen !== "game") { sess = null; lesson = null; render.clear(); }
-  showScreen("modes", "journey-0");
+  showScreen("modes", "mode-pass-play");
+}
+
+function detachOnline(): void {
+  online.leaveOnlineBoard();
+  online.closeOnlineLobby();
+  app.onlineSeat = null;
+  onlineRevision = -1;
+  latestOnline = null;
+}
+
+export function goOnline(): void {
+  detachOnline();
+  sess = null; lesson = null; app.overlays = [];
+  render.clear();
+  online.openOnlineLobby();
+  showScreen("online", null);
 }
 
 // ------------------------------------------------------------------ setup and starting a round
-export function openSetup(cfg: Cfg, mode: Mode): void {
+export function openSetup(cfg: Cfg, mode: Mode, table = 0): void {
   app.setupCfg = cfg; app.setupMode = mode;
+  app.setupTable = table;
+  app.setupMap = cfg.map ?? (mode === "practice" ? C.featuredMap(today()) : "city");
   openOverlay("setup", "btn-setup-start");
 }
 export function openDaily(): void { openSetup(C.dailyConfig(today()), "daily"); }
 export function startFromSetup(): void {
+  const setup = configuredSetup();
+  if (!setup) return;
   closeOverlay("setup");
-  if (app.setupCfg) startGame(app.setupCfg, app.setupMode);
+  startGame(setup, app.setupMode);
+}
+export function configuredSetup(): Cfg | null {
+  if (!app.setupCfg) return null;
+  const map = C.withMap(app.setupCfg, app.setupMap);
+  const chosenToken = app.setupPawn !== "pawn" ? { pawnStyle: app.setupPawn } : {};
+  const chosenDie = app.setupDie !== "ivory" ? { dieSet: app.setupDie } : {};
+  const picked = { ...map, ...chosenToken, ...chosenDie };
+  let setup = picked;
+  if (app.setupMode === "practice" && app.setupTable) {
+    const choice = app.setupTable;
+    const shared = choice === 6;
+    const humans = shared ? 2 : choice >= 3 ? choice - 1 : 1;
+    const bots = shared ? 2 : choice < 3 ? choice + 1 : 0;
+    const seats: TableSeat[] = Array.from({ length: humans }, (_, i) => ({ name: tr("Player {n}", { n: i + 1 }) }));
+    const rivals = [...new Set([picked.rival?.name ?? "Moss", "Vela", "Penny", "Moss", "Brick"])];
+    for (const name of rivals.slice(0, bots)) seats.push({ name, bot: true });
+    setup = C.tableConfig(picked, seats, shared);
+  }
+  return setup;
 }
 function themeFor(cfg: Cfg): Theme {
   return C.THEMES.find((t) => t.id === (cfg.theme || settings.theme)) || C.THEMES[0]!;
 }
 export function startGame(cfg: Cfg, mode: Mode, lessonObj: Lesson | null = null): void {
-  // wall-clock seed: session ids must be unique per round, not per game clock
-  sess = G.createSession(cfg, lessonObj, platform.nowMs());
+  detachOnline();
+  mountRound(G.createSession(cfg, lessonObj, platform.nowMs()), mode, lessonObj);
+}
+
+function mountRound(round: Session, mode: Mode, lessonObj: Lesson | null): void {
+  sess = round;
+  const cfg = round.state.cfg;
   lesson = lessonObj;
   lessonCompleted = false;
   app.lessonCardHidden = false;
   selectedTile = null;
   confirmPending = null;
   clockMs = 0;
+  app.lastRoll = null;
+  app.cityNotice = null;
   presenting = false;
   queue = null;
   app.results = null;
@@ -212,9 +291,35 @@ export function startGame(cfg: Cfg, mode: Mode, lessonObj: Lesson | null = null)
   announce(tr("{name}. {rules}. Your turn: roll the die.", { name: cfgName(cfg), rules: describeRules(cfg) }));
   logEvent(() => tr("Welcome to {name}.", { name: cfgName(cfg) }) + (cfg.intro ? " " + tr(cfg.intro) : ""));
   // a lesson may open directly on a deed offer: surface it like any other
-  if (sess.state.phase === "buy" && sess.state.pending) promptBuy();
+  if (sess.state.phase === "buy" && sess.state.pending && !waitingForOnlineTurn(sess.state)) promptBuy();
 }
 export function startLesson(ls: Lesson): void { startGame(ls.cfg, "learn", ls); }
+
+function receiveOnline(view: online.OnlineView, id: string): void {
+  const seat = online.onlineViewer(view);
+  if (!seat) return;
+  const fresh = sess?.id !== id || app.onlineSeat === null;
+  if (!fresh && presenting) { latestOnline = { view, id }; return; }
+  if (!fresh && view.revision <= onlineRevision) return;
+  const sequential = !fresh && view.revision === onlineRevision + 1;
+  onlineRevision = view.revision;
+  app.onlineSeat = seat;
+  app.onlineDeadline = view.deadline;
+  if (fresh) mountRound({ id, cfgId: view.state.cfg.id, state: view.state, invalidCount: 0, undoStack: [] }, "practice", null);
+  else sess!.state = view.state;
+  const done = (): void => {
+    if (latestOnline) { const next = latestOnline; latestOnline = null; receiveOnline(next.view, next.id); return; }
+    if (!sess || sess.id !== id) return;
+    const s = sess.state;
+    const offer = s.trade;
+    if (!offer && app.overlays.includes("trade")) closeOverlay("trade");
+    if (s.terminal) endRound();
+    else if (offer && (offer.from === seat || offer.to === seat)) openOverlay("trade");
+    else if (s.phase === "buy" && R.activeActor(s) === seat) promptBuy();
+  };
+  if (sequential && view.events.length) presentEvents(view.events, done);
+  else { render.syncState(view.state, null, true); updateHighlights(); done(); }
+}
 
 // ------------------------------------------------------------------ the news log
 /** text: re-read in the current language each frame. */
@@ -239,16 +344,23 @@ function lessonEventCheck(events: Ev[]): void {
 }
 
 // ------------------------------------------------------------------ commands
-export function canAct(): boolean { return !!sess && app.screen === "game" && !app.overlays.length && !presenting && !sess.state.terminal; }
+export function canAct(): boolean { return !!sess && app.screen === "game" && !app.overlays.length && !presenting && !sess.state.terminal && !sess.state.trade && !waitingForOnlineTurn(sess.state); }
 function trayFocused(): boolean {
   const f = ui.focused();
-  return !!f && [tr("Roll"), tr("Buy"), tr("Skip"), tr("Build"), tr("Confirm buy"), tr("Confirm build")].includes(f);
+  return !!f && [tr("Roll"), tr("Skip turn"), tr("Buy"), tr("Skip"), tr("Build"), tr("Confirm buy"), tr("Confirm build")].includes(f) || !!f?.startsWith(tr("Taxi"));
 }
 let refocus = false;
 export function dispatch(cmd: Cmd): void {
   if (!sess || presenting || sess.state.terminal) return;
   refocus = trayFocused();
   confirmPending = null;
+  if (app.onlineSeat !== null) {
+    const command = { ...cmd };
+    delete command.actor;
+    if (!online.sendOnlineCommand(command)) toast(tr("Waiting for the table."));
+    return;
+  }
+  const before = sess.state.activeSide;
   const r = G.applyToSession(sess, cmd, clockMs);
   if (!r.ok) { explainInvalid(r.reason ?? "unknown-command"); return; }
   audio.play("ui");
@@ -258,10 +370,39 @@ export function dispatch(cmd: Cmd): void {
     if (!sess) return;
     if (lesson) lessonEventCheck(events);
     if (sess.state.terminal) endRound();
+    else if (sess.state.trade) openOverlay("trade");
     else if (sess.state.phase === "buy") promptBuy();
+    else if (before && before !== sess.state.activeSide && (sess.state.seats?.filter((id) => !sess!.state[id]!.bot).length ?? 0) > 1) {
+      selectTileQuiet(null);
+      openOverlay("handoff", "btn-next-seat");
+    }
     else if (isTimeUp()) handleTimeUp();
     if (refocus && sess && !sess.state.terminal) ui.setFocus(sess.state.phase === "buy" ? "btn-buy" : "btn-roll");
   });
+}
+export function openTrade(): void {
+  if (!canAct() || !sess?.state.seats || sess.state.phase !== "roll") return;
+  app.tradeTo = app.tradeGive = app.tradeWant = null;
+  openOverlay("trade");
+}
+export function sendTrade(): void {
+  const { tradeTo, tradeGive, tradeWant } = app;
+  if (!tradeTo || !tradeGive || !tradeWant) return;
+  closeOverlay("trade");
+  dispatch({ type: "offer-trade", to: tradeTo, give: tradeGive, want: tradeWant });
+}
+export function answerTrade(accept: boolean): void {
+  const offer = sess?.state.trade;
+  if (!offer) return;
+  closeOverlay("trade");
+  dispatch({ type: "answer-trade", actor: offer.to, accept });
+}
+export function cancelTrade(): void {
+  const offer = sess?.state.trade;
+  if (!offer) { closeOverlay("trade"); return; }
+  if (app.onlineSeat === offer.to) { answerTrade(false); return; }
+  closeOverlay("trade");
+  dispatch({ type: "cancel-trade", actor: offer.from });
 }
 /** Buy / build: with "Confirm buys and builds" on, the first press asks and the second commits. */
 export function confirmed(kind: string): boolean {
@@ -274,6 +415,9 @@ export function confirmed(kind: string): boolean {
 export function buy(): void { if (canAct() && sess!.state.phase === "buy" && confirmed("buy")) dispatch({ type: "buy" }); }
 export function skip(): void { if (canAct() && sess!.state.phase === "buy") dispatch({ type: "skip" }); }
 export function roll(): void { if (canAct() && sess!.state.phase === "roll") dispatch({ type: "roll" }); }
+export function taxi(): void {
+  if (canAct() && R.canTaxi(sess!.state, selectedTile)) dispatch({ type: "taxi", tile: selectedTile! });
+}
 export function build(): void {
   if (!canAct() || selectedTile == null) return;
   if (confirmed("build:" + selectedTile)) dispatch({ type: "build", tile: selectedTile });
@@ -291,6 +435,9 @@ export function explainInvalid(reason: string): void {
     "max-level": N("Already at maximum height."),
     "undo-disabled": N("Undo is not allowed in this mode."),
     "nothing-to-undo": N("Nothing to undo."),
+    "wrong-seat": N("Wait for your turn."),
+    "trade-unavailable": N("That sticker exchange is unavailable."),
+    "trade-pending": N("Finish the sticker offer before rolling."),
   };
   const text = (): string => (msgs[reason] ? tr(msgs[reason]!) : tr("Cannot: {reason}", { reason }));
   audio.play("invalid");
@@ -319,7 +466,10 @@ export function doUndo(): void {
   selectedTile = null;
   confirmPending = null;
   render.clearOwnership();
+  app.lastRoll = null;
+  app.cityNotice = null;
   render.syncState(sess.state, null, true);
+  render.showDie(1);
   render.setSelection(null);
   updateHighlights();
   if (lesson) lessonEventCheck([{ type: "undo" }]);
@@ -345,6 +495,7 @@ function hintText(h: { why: string; tile?: number }): string {
     case "skip-expensive": return tr("This one is pricey. Skipping keeps coins for your districts.");
     case "build-page": return tr("Build on {tile} to finish the Developer page.", { tile: t });
     case "build-rent": return tr("You have spare coins — build on {tile} to raise rent.", { tile: t });
+    case "skip-turn": return tr("Skip this turn to return to the circuit.");
     default: return tr("Roll the die to keep moving.");
   }
 }
@@ -355,14 +506,26 @@ const EVENT_SFX: Record<string, string | null> = {
   build: "build", bonus: "bonus", toll: "toll", card: "card", sticker: "sticker",
   "page-complete": "page", win: "win", lose: "lose", rent: null,
   "cannot-afford": "invalid", "deck-reshuffle": "ui", park: "hop", "own-visit": "hop",
-  "start-visit": "hop", "rival-pass": "rival", "rival-idle": "rival", "card-skip": "ui",
-  "card-move": "hop", timeout: "lose",
+  "start-visit": "hop", taxi: "hop", "rival-pass": "rival", "rival-idle": "rival", "card-skip": "ui",
+  "card-move": "hop", timeout: "lose", "skip-scheduled": "card", "turn-skipped": "skip",
+  shutdown: "toll", heist: null,
 };
+const NOTICE_EVENTS = new Set([
+  "offer", "buy", "build", "rent", "bonus", "toll", "card", "lap", "sticker", "page-complete", "cannot-afford",
+  "shutdown", "heist", "turn-skipped", "shutdown-empty", "heist-empty",
+]);
+function noticeRank(type: string): number {
+  return type === "page-complete" ? 2 : /^(shutdown|heist|turn-skipped)/.test(type) ? 1 : 0;
+}
 export function eventText(ev: Ev): string {
   const s = sess!.state, cfg = s.cfg;
   const tileName = ev.tile != null && cfg.tiles[ev.tile] ? tileLabel(cfg.tiles[ev.tile], ev.tile) : "";
-  const rn = s.rival ? s.rival.name : tr("Rival");
-  const you = ev.who === "you";
+  const actor = (id: string | undefined): string => {
+    if (id && R.actorIds(s).includes(id as Actor)) return actorName(s, id as Actor);
+    return s.rival?.name || tr("Rival");
+  };
+  const rn = actor(ev.who);
+  const you = !s.seats && ev.who === "you";
   const v = { rival: rn, tile: tileName, price: ev.price ?? 0, amount: ev.amount ?? 0, die: ev.die ?? 0, salary: ev.salary ?? 0 };
   switch (ev.type) {
     case "roll": return you ? tr("You rolled {die}.", v) : tr("{rival} rolled {die}.", v);
@@ -370,38 +533,58 @@ export function eventText(ev: Ev): string {
     case "offer": return tr("{tile} is for sale — {coins}.", { tile: tileName, coins: fmtCoins(ev.price ?? 0) });
     case "cannot-afford": return tr("{tile} costs {coins} — you cannot afford it.", { tile: tileName, coins: fmtCoins(ev.price ?? 0) });
     case "buy": return you ? tr("You buy {tile} for {price}.", v) : tr("{rival} buys {tile} for {price}.", v);
+    case "build": {
+      const values = { tile: tileName, level: ev.level ?? 1, name: actor(ev.who) };
+      return !ev.who || you ? tr("You build {tile} to level {level}.", values) : tr("{name} builds {tile} to level {level}.", values);
+    }
     case "skip": return tr("You pass on {tile}.", v);
     case "rival-pass": return tr("{rival} passes on {tile}.", v);
     case "own-visit": return you ? tr("Your own {tile}.", v) : tr("{rival}’s own {tile}.", v);
-    case "rent": return ev.from === "you" ? tr("You pay {amount} rent to {rival} ({tile}).", v) : tr("{rival} pays you {amount} rent ({tile}).", v);
+    case "rent": return s.seats ? tr("{from} pays {to} {amount} rent ({tile}).", { ...v, from: actor(ev.from), to: actor(ev.to) })
+      : ev.from === "you" ? tr("You pay {amount} rent to {rival} ({tile}).", v) : tr("{rival} pays you {amount} rent ({tile}).", v);
     case "bonus": return you ? tr("+{amount} bonus coins.", v) : tr("{rival} +{amount} bonus coins.", v);
-    case "toll": return you ? tr("You pay {amount} toll.", v) : tr("{rival} pays {amount} toll.", v);
+    case "toll": return !ev.amount ? "" : you ? tr("You pay {amount} toll.", v) : tr("{rival} pays {amount} toll.", v);
     case "card": return tr(you ? "You draw “{card}”: {text}" : "{rival} draws “{card}”: {text}", { rival: rn, card: tr(ev.name ?? ""), text: tr(ev.text ?? "") });
     case "card-move": return (ev.delta ?? 0) > 0 ? tr("Moved forward {n} tiles.", { n: ev.delta ?? 0 }) : tr("Moved back {n} tiles.", { n: -(ev.delta ?? 0) });
     case "card-skip": return tr("The card deck is spent.");
     case "deck-reshuffle": return tr("The card deck is reshuffled.");
+    case "skip-scheduled": return you ? tr("Your next roll is skipped.") : tr("{name} will skip the next roll.", { name: actor(ev.who) });
+    case "turn-skipped": return you ? tr("You skip the roll and stay here.") : tr("{name} skips the roll and stays here.", { name: actor(ev.who) });
+    case "shutdown": return tr("{tile} drops to level {level} after a shutdown.", { tile: tileName, level: ev.level ?? 1 });
+    case "shutdown-empty": return tr("There is no rival building to shut down.");
+    case "heist":
+      if (you) return tr("You take {amount} coins from {name} in a heist.", { amount: ev.amount ?? 0, name: actor(ev.from) });
+      if (!s.seats && ev.from === "you") return tr("{name} takes {amount} of your coins in a heist.", { amount: ev.amount ?? 0, name: actor(ev.who) });
+      return tr("{name} takes {amount} coins from {target} in a heist.", { amount: ev.amount ?? 0, name: actor(ev.who), target: actor(ev.from) });
+    case "heist-empty": return tr("There are no coins to take in this heist.");
     case "sticker": return tr("Sticker collected! ({n})", { n: ev.count ?? 0 });
     case "park": return you ? tr("You rest in the park.") : tr("{rival} rests in the park.", v);
     case "page-complete": {
       const pg = cfg.album.find((x) => x.id === ev.page);
       return tr("Album page complete: {name} (+{bonus})!", { name: pg ? pageName(pg) : tr(ev.name ?? ""), bonus: ev.bonus ?? 0 });
     }
-    case "win": return tr("Album complete — you win!");
+    case "trade-offered": return tr("{name} offered a sticker trade.", { name: actor(ev.from) });
+    case "trade-complete": return tr("Stickers exchanged.");
+    case "trade-declined": return tr("Sticker offer closed.");
+    case "win": return s.seats ? tr("Album complete: {name}.", { name: (s.terminal?.winners || []).map((id) => actorName(s, id)).join(" & ") }) : tr("Album complete — you win!");
     case "lose": {
+      if (ev.reason === "rival-album") return tr("Album complete: {name}.", { name: s.rival?.name ?? "" });
       const m: Record<string, string> = { "turn-limit": N("Out of turns."), "time-up": N("Time is up."), resigned: N("You resigned.") };
       return tr(m[ev.reason ?? ""] ?? N("Round over."));
     }
     case "undo": return tr("Undone.");
-    default: return ev.type;
+    case "taxi": return `${tr("Taxi")}: ${tileName} (−${fmtCoins(ev.price ?? 0)})`;
+    case "rival-idle": return "";
+    default: return ""; // nothing worth a news line
   }
 }
-interface Queue { events: Ev[]; i: number; wait: number; done: () => void }
+interface Queue { events: Ev[]; i: number; wait: number; rank: number; done: () => void }
 let queue: Queue | null = null;
 let skipping = false;
 function presentEvents(events: Ev[], done: () => void): void {
   presenting = true;
   skipping = false;
-  queue = { events, i: 0, wait: 0, done };
+  queue = { events, i: 0, wait: 0, rank: 0, done };
 }
 /** One beat: the next event's sound, news line, announcement and board change. */
 function presentStep(): void {
@@ -419,13 +602,23 @@ function presentStep(): void {
       return;
     }
     const ev = q.events[q.i++]!;
+    if (ev.type === "roll" && typeof ev.die === "number") app.lastRoll = ev.die;
+    if (ev.type === "turn-skipped") app.lastRoll = null;
     let sfx = EVENT_SFX[ev.type] ?? null;
-    if (ev.type === "rent") sfx = ev.from === "you" ? "rent-pay" : "rent-get";
+    if (ev.type === "rent" || ev.type === "heist") sfx = ev.from === "you" ? "rent-pay" : "rent-get";
     if (ev.type === "roll" && ev.who === "rival") sfx = "rival";
     if (sfx) audio.play(sfx);
     const e = ev;
-    logEvent(() => eventText(e));
-    if (!skipping) announce(eventText(ev));
+    // The banner over the board: every landing that matters. Within one turn a
+    // lesser event never replaces a finished page or a hostile one.
+    if (NOTICE_EVENTS.has(ev.type) && noticeRank(ev.type) >= q.rank) {
+      q.rank = noticeRank(ev.type);
+      app.cityNotice = { event: ev, until: now() + 4.5 };
+    }
+    if (eventText(e)) {
+      logEvent(() => eventText(e));
+      if (!skipping) announce(eventText(ev));
+    }
     render.syncState(sess.state, [ev], skipping || preferences().reducedMotion);
     q.wait = skipping ? 0 : Math.round((preferences().reducedMotion ? 60 : 320) / STEP_MS);
   }
@@ -440,7 +633,7 @@ export function skipPresentation(): void {
 
 // ------------------------------------------------------------------ selection
 export function updateHighlights(): void {
-  if (!sess || sess.state.terminal || sess.state.phase !== "roll") { render.setHighlights([]); return; }
+  if (!sess || sess.state.terminal || sess.state.phase !== "roll" || waitingForOnlineTurn(sess.state)) { render.setHighlights([]); return; }
   render.setHighlights(G.legalActions(sess.state).filter((a) => a.type === "build").map((a) => a.tile!));
 }
 export function buildLegal(idx: number | null): boolean {
@@ -449,7 +642,7 @@ export function buildLegal(idx: number | null): boolean {
 }
 export function buildCostText(idx: number): string {
   const s = sess!.state;
-  const lvl = s.you.props[idx];
+  const lvl = s[playerForBoard(s)]!.props[idx];
   if (!lvl) return "";
   return fmtCoins(R.buildCost(s.cfg.tiles[idx]!.price, lvl));
 }
@@ -474,23 +667,34 @@ export function describeSelection(): string {
   const parts = [tileLabel(t, selectedTile), tileKindLabel(t)];
   if (t.t === "prop") {
     const owner = R.ownerOf(s, selectedTile);
-    if (owner === "you") parts.push(tr("yours, level {n}", { n: s.you.props[selectedTile]! }));
-    else if (owner) parts.push(tr("{name}’s, level {n}", { name: s.rival!.name, n: s.rival!.props[selectedTile]! }));
+    if (owner === playerForBoard(s)) parts.push(tr("yours, level {n}", { n: s[owner]!.props[selectedTile]! }));
+    else if (owner) parts.push(tr("{name}’s, level {n}", { name: actorName(s, owner), n: s[owner]!.props[selectedTile]! }));
     else parts.push(tr("unowned, price {n}", { n: t.price }));
-    parts.push(tr("rent {list}", { list: t.rent.join("/") }));
+    // The rent in force is bracketed; a legal build states its price.
+    const level = owner ? s[owner]!.props[selectedTile]! : 0;
+    parts.push(tr("rent {list}", { list: t.rent.map((r, i) => (i === level - 1 ? `[${r}]` : String(r))).join("/") }));
+    if (buildLegal(selectedTile)) parts.push(tr("Build") + ": " + buildCostText(selectedTile));
   }
+  if (R.canTaxi(s, selectedTile)) parts.push(tr("Taxi") + ": " + fmtCoins(R.taxiFare(s)));
   return parts.join(" · ");
 }
 function cycleFocus(dir: number): void {
   if (!sess) return;
   const n = sess.state.cfg.tiles.length;
-  const from = selectedTile ?? sess.state.you.pos;
+  const from = selectedTile ?? sess.state[playerForBoard(sess.state)]!.pos;
   selectTile((((from + dir) % n) + n) % n);
 }
 
 // ------------------------------------------------------------------ round end and results
 function endRound(): void {
   const s = sess!.state;
+  if (s.seats) {
+    app.results = { s, entry: null, unlocked: [] };
+    app.overlays = [];
+    showScreen("results", "btn-results-retry");
+    announce(s.terminal?.winners?.length ? tr("Album complete: {name}.", { name: s.terminal.winners.map((id) => actorName(s, id)).join(" & ") }) : tr("Round over"));
+    return;
+  }
   const won = !!s.terminal!.won;
   const cfg = s.cfg;
   const p = progress();
@@ -569,7 +773,7 @@ export function nextJourney(): Cfg | null {
   const idx = C.JOURNEY.findIndex((l) => l.id === r.s.cfg.id);
   return idx >= 0 && idx + 1 < C.JOURNEY.length ? C.JOURNEY[idx + 1]! : null;
 }
-export function retry(): void { if (app.setupCfg) startGame(app.setupCfg, app.setupMode, lesson); }
+export function retry(): void { if (app.onlineSeat !== null) goOnline(); else if (app.setupCfg) startGame(app.setupCfg, app.setupMode, lesson); }
 /** Signed in: every non-lesson round posts its total; the results show the rank. */
 function postToLeaderboard(total: number): void {
   app.lb = null;
@@ -593,6 +797,7 @@ export function resumeGame(): void {
   app.openedFrame = frame().frame;
 }
 export function leaveRound(): void {
+  if (app.onlineSeat !== null) { goOnline(); return; }
   // Abandoning a ranked or journey round resigns through the rules (recorded as a result);
   // a lesson simply ends.
   if (sess && !sess.state.terminal && sess.state.cfg.kind !== "tutorial") {
@@ -726,12 +931,19 @@ onStart(() => {
   render.setReducedMotion(preferences().reducedMotion);
   render.setPaletteHC(settings.colorPalette === "high-visibility");
   applyLook();
+  online.initOnline(receiveOnline, (message) => toast(message));
   toTitle();
+  const target = launchContext()?.sessionId;
+  if (target && platform.signedIn()) { goOnline(); online.connectOnline(target); }
 });
 onPreferencesChange((p) => render.setReducedMotion(p.reducedMotion));
 platform.onSettingsChange(() => render.setPaletteHC(settings.colorPalette === "high-visibility"));
 onLocaleChange(() => { if (topOverlay() === "boards") refreshBoard(); });
-onSessionEnded(() => { app.signedOut = true; toast(tr("starhermit.signedOut")); });
+onSessionEnded(() => {
+  if (app.screen === "online" || app.onlineSeat !== null) goOnline();
+  app.signedOut = true;
+  toast(tr("starhermit.signedOut"));
+});
 onPlayerChange((p) => { if (p) app.signedOut = false; });
 onSuspend(() => { suspended = true; platform.flush(); });
 onResume(() => { suspended = false; });
@@ -754,6 +966,7 @@ onUpdate((dt) => {
   audio.update();
   const t0 = now();
   if (app.caption && t0 > app.caption.until) app.caption = null;
+  if (app.cityNotice && t0 > app.cityNotice.until) app.cityNotice = null;
 });
 onRender(__l10nRender(() => {
   drawScreens();

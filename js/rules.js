@@ -50,7 +50,10 @@
     setback:  { id: 'setback',  name: 'Detour',       text: 'Move back 2 tiles and resolve it.' },
     dividend: { id: 'dividend', name: 'Dividends',    text: 'Collect 30 coins per property you own.' },
     repair:   { id: 'repair',   name: 'Repairs',      text: 'Pay 25 coins per building level you own.' },
-    tram:     { id: 'tram',     name: 'Express Tram', text: 'Ride to Start and collect your salary.' }
+    tram:     { id: 'tram',     name: 'Express Tram', text: 'Ride to Start and collect your salary.' },
+    'skip-turn': { id: 'skip-turn', name: 'Road Closure', text: 'Skip your next roll.' },
+    shutdown: { id: 'shutdown', name: 'Building Inspection', text: 'Remove one level from a rival’s building.' },
+    heist:    { id: 'heist', name: 'Bank Heist', text: 'Take 20% of a rival’s coins, up to 40.' }
   };
 
   // ---------- helpers ----------
@@ -80,10 +83,25 @@
 
   function otherSide(who) { return who === 'you' ? 'rival' : 'you'; }
 
+  function actorIds(state) {
+    return (state.seats || ['you', 'rival']).filter(function (id) { return !!state[id]; });
+  }
+
+  var TABLE_SEATS = ['you', 'rival', 'seat3', 'seat4'];
+  var STICKER_IDS = ['harbor', 'garden', 'market', 'lantern'];
+
+  function activeActor(state) { return state.activeSide || 'you'; }
+  function isBot(state, id) { return state.seats ? state[id].bot === true : id !== 'you'; }
+  function albumTeam(state, id) {
+    return state.cfg.sharedAlbum && !isBot(state, id)
+      ? state.seats.filter(function (seat) { return !isBot(state, seat); }) : [id];
+  }
+  function completedPages(state, id) {
+    return state.seats ? state[albumTeam(state, id)[0]].albumDone : state.albumDone;
+  }
+
   function ownerOf(state, tileIdx) {
-    if (state.you.props[tileIdx] != null) return 'you';
-    if (state.rival && state.rival.props[tileIdx] != null) return 'rival';
-    return null;
+    return actorIds(state).find(function (id) { return state[id].props[tileIdx] != null; }) || null;
   }
 
   function buildCost(price, fromLevel) {
@@ -122,20 +140,26 @@
 
   // ---------- album pages ----------
 
-  function pageProgress(state, page) {
+  function pageProgress(state, page, id) {
+    id = id || activeActor(state);
     var have = 0, need = page.count || 0;
+    var team = albumTeam(state, id);
     if (page.type === 'district') {
       var idxs = districtTileIndexes(state.cfg, page.d);
       need = idxs.length;
-      idxs.forEach(function (i) { if (state.you.props[i] != null) have++; });
+      idxs.forEach(function (i) { if (team.indexOf(ownerOf(state, i)) >= 0) have++; });
+    } else if (page.type === 'deeds') {
+      team.forEach(function (seat) { have += Object.keys(state[seat].props).length; });
     } else if (page.type === 'upgrades') {
-      for (var idx in state.you.props) have += state.you.props[idx] - 1;
+      team.forEach(function (seat) { for (var idx in state[seat].props) have += state[seat].props[idx] - 1; });
     } else if (page.type === 'laps') {
-      have = state.you.laps;
+      team.forEach(function (seat) { have += state[seat].laps; });
     } else if (page.type === 'stickers') {
-      have = state.you.stickers;
+      if (state.seats) {
+        have = STICKER_IDS.filter(function (style) { return team.some(function (seat) { return state[seat].collection[style] > 0; }); }).length;
+      } else have = state.you.stickers;
     } else if (page.type === 'rent') {
-      have = state.stats.rentCollected;
+      have = state.seats ? team.reduce(function (sum, seat) { return sum + state[seat].rentCollected; }, 0) : state.stats.rentCollected;
     }
     return { have: have, need: need, done: have >= need };
   }
@@ -154,6 +178,13 @@
     });
     (state.cfg.album || []).forEach(function (p) { if (!state.albumDone[p.id]) all = false; });
     return all && (state.cfg.album || []).length > 0;
+  }
+
+  // Contested boards: the rival wins by holding all properties (all but one in practice).
+  function rivalGoal(cfg) {
+    if (!cfg.contest) return 0;
+    var n = cfg.tiles.filter(function (t) { return t.t === 'prop'; }).length;
+    return Math.max(3, cfg.kind === 'practice' ? n - 1 : n);
   }
 
   // ---------- game creation ----------
@@ -187,6 +218,17 @@
       events: []
     };
     state.rngState = rng.state;
+    if (Array.isArray(cfg.seats) && cfg.seats.length >= 2 && cfg.seats.length <= TABLE_SEATS.length) {
+      state.seats = TABLE_SEATS.slice(0, cfg.seats.length);
+      state.activeSide = state.seats[0];
+      state.stickerDraws = 0;
+      state.trade = null;
+      state.seats.forEach(function (id, index) {
+        var seat = cfg.seats[index];
+        state[id] = { name: seat.name, bot: index > 0 && seat.bot === true, pos: 0, coins: cfg.startCoins, laps: 0,
+          stickers: 0, props: {}, collection: {}, rentCollected: 0, albumDone: {}, albumBonus: 0 };
+      });
+    }
     return state;
   }
 
@@ -205,6 +247,64 @@
     }
     side.pos = to;
     return to;
+  }
+
+  function markSkipRoll(state, who, events) {
+    if (state[who].skipRoll) return;
+    state[who].skipRoll = true;
+    events.push({ type: 'skip-scheduled', who: who });
+  }
+
+  function rollActor(state, who, events, rng) {
+    if (state[who].skipRoll) {
+      delete state[who].skipRoll;
+      events.push({ type: 'turn-skipped', who: who });
+      return false;
+    }
+    var die = rng.range(1, state.cfg.dice || 6);
+    events.push({ type: 'roll', who: who, die: die, from: state[who].pos });
+    moveActor(state, who, die, events);
+    resolveLanding(state, who, 0, events, rng);
+    return true;
+  }
+
+  function applyShutdown(state, who, owner, idx, events) {
+    if (albumTeam(state, who).indexOf(owner) >= 0) return;
+    var level = state[owner].props[idx];
+    if (level <= 1) return;
+    // Only buildings lose a level. Deeds and previously completed pages remain.
+    state[owner].props[idx] = level - 1;
+    events.push({ type: 'shutdown', who: who, to: owner, tile: idx, level: level - 1 });
+  }
+
+  function inspectBuilding(state, who, events) {
+    var target = null;
+    var team = albumTeam(state, who);
+    actorIds(state).forEach(function (id) {
+      if (team.indexOf(id) >= 0) return;
+      Object.keys(state[id].props).map(Number).forEach(function (idx) {
+        var level = state[id].props[idx];
+        if (level > 1 && (!target || level > target.level)) target = { owner: id, idx: idx, level: level };
+      });
+    });
+    if (target) applyShutdown(state, who, target.owner, target.idx, events);
+    else events.push({ type: 'shutdown-empty', who: who });
+  }
+
+  function applyHeist(state, who, ratio, cap, events) {
+    var victim = null;
+    var team = albumTeam(state, who);
+    actorIds(state).forEach(function (id) {
+      if (team.indexOf(id) < 0 && (!victim || state[id].coins > state[victim].coins)) victim = id;
+    });
+    var balance = victim ? state[victim].coins : 0;
+    var share = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0.2));
+    var limit = Math.max(0, Math.floor(Number.isFinite(cap) ? cap : 40));
+    var amount = Math.min(limit, Math.floor(balance * share));
+    if (amount <= 0) { events.push({ type: 'heist-empty', who: who }); return; }
+    state[victim].coins -= amount;
+    state[who].coins += amount;
+    events.push({ type: 'heist', who: who, from: victim, to: who, amount: amount });
   }
 
   function drawCard(state, who, depth, events, rng) {
@@ -235,6 +335,12 @@
       events.push({ type: 'card-move', who: who, delta: delta, from: side.pos });
       moveActor(state, who, delta, events);
       resolveLanding(state, who, depth + 1, events, rng);
+    } else if (id === 'skip-turn') {
+      markSkipRoll(state, who, events);
+    } else if (id === 'shutdown') {
+      inspectBuilding(state, who, events);
+    } else if (id === 'heist') {
+      applyHeist(state, who, 0.2, 40, events);
     } else if (id === 'tram') {
       if (side.pos !== 0) {
         side.pos = 0;
@@ -254,7 +360,7 @@
       case 'prop': {
         var owner = ownerOf(state, idx);
         if (!owner) {
-          if (who === 'you') {
+          if (!isBot(state, who)) {
             if (side.coins >= tile.price) {
               state.phase = 'buy';
               state.pending = { tile: idx, price: tile.price };
@@ -265,10 +371,10 @@
           } else {
             var prot = protectedDistricts(state.cfg);
             var reserve = state.cfg.rivalReserve == null ? 40 : state.cfg.rivalReserve;
-            if (!prot[tile.d] && side.coins >= tile.price + reserve) {
+            if ((state.cfg.contest || !prot[tile.d] || state.seats && !state.cfg.sharedAlbum) && side.coins >= tile.price + reserve) {
               side.coins -= tile.price;
               side.props[idx] = 1;
-              events.push({ type: 'buy', who: 'rival', tile: idx, price: tile.price });
+              events.push({ type: 'buy', who: who, tile: idx, price: tile.price });
             } else {
               events.push({ type: 'rival-pass', tile: idx });
             }
@@ -282,8 +388,16 @@
           side.coins -= paid;
           state[owner].coins += paid;
           if (who === 'you') state.stats.rentPaid += paid;
-          else state.stats.rentCollected += paid;
+          if (owner === 'you') state.stats.rentCollected += paid;
+          if (state.seats) state[owner].rentCollected += paid;
           events.push({ type: 'rent', from: who, to: owner, tile: idx, amount: paid, due: due, level: lvl });
+          if (state.cfg.mechanics && state.cfg.mechanics.shutdown && lvl > 1) applyShutdown(state, who, owner, idx, events);
+          // Contested boards: landing on a rival deed lets you buy it back at double price.
+          if (state.cfg.contest && who === 'you' && owner === 'rival' && side.coins >= tile.price * 2) {
+            state.phase = 'buy';
+            state.pending = { tile: idx, price: tile.price * 2, from: owner };
+            events.push({ type: 'offer', tile: idx, price: tile.price * 2 });
+          }
         }
         break;
       }
@@ -303,8 +417,19 @@
         if (depth < CARD_DEPTH_CAP) drawCard(state, who, depth, events, rng);
         else events.push({ type: 'card-skip', who: who });
         break;
+      case 'skip-turn':
+        markSkipRoll(state, who, events);
+        break;
+      case 'heist':
+        applyHeist(state, who, tile.ratio, tile.cap, events);
+        break;
       case 'sticker':
-        if (who === 'you') {
+        if (state.seats) {
+          var sticker = STICKER_IDS[state.stickerDraws++ % STICKER_IDS.length];
+          side.stickers++;
+          side.collection[sticker] = (side.collection[sticker] || 0) + 1;
+          events.push({ type: 'sticker', who: who, sticker: sticker, count: side.stickers });
+        } else if (who === 'you') {
           side.stickers++;
           events.push({ type: 'sticker', count: side.stickers });
         } else {
@@ -321,14 +446,28 @@
   }
 
   function rivalTurn(state, events, rng) {
-    var die = rng.range(1, state.cfg.dice || 6);
-    events.push({ type: 'roll', who: 'rival', die: die, from: state.rival.pos });
-    moveActor(state, 'rival', die, events);
-    resolveLanding(state, 'rival', 0, events, rng);
+    if (rollActor(state, 'rival', events, rng) && state.cfg.mechanics && state.cfg.mechanics.shutdown && state.turn % 2 === 1) {
+      buildRival(state, 'rival', events);
+    }
+  }
+
+  // An opted-in rival can invest in one affordable deed every other round.
+  // Keep a salary-sized buffer so their rent and heists remain in the game.
+  function buildRival(state, who, events) {
+    var side = state[who];
+    var idx = Object.keys(side.props).map(Number).find(function (i) {
+      return side.props[i] < MAX_LEVEL && side.coins >= buildCost(state.cfg.tiles[i].price, side.props[i]) + state.cfg.salary;
+    });
+    if (idx === undefined) return;
+    var cost = buildCost(state.cfg.tiles[idx].price, side.props[idx]);
+    side.coins -= cost;
+    side.props[idx]++;
+    events.push({ type: 'build', who: who, tile: idx, level: side.props[idx], cost: cost });
   }
 
   // Wraps up a player turn: album victory, clock, rival turn, turn limit.
   function endTurn(state, events, rng) {
+    if (state.seats) { advanceTable(state, events, rng); return; }
     if (checkAlbum(state, events)) {
       state.terminal = { reason: TERMINAL.ALBUM, won: true };
       events.push({ type: 'win', reason: TERMINAL.ALBUM });
@@ -347,6 +486,11 @@
         events.push({ type: 'win', reason: TERMINAL.ALBUM });
         return;
       }
+      if (rivalGoal(state.cfg) && Object.keys(state.rival.props).length >= rivalGoal(state.cfg)) {
+        state.terminal = { reason: 'rival-album', won: false };
+        events.push({ type: 'lose', reason: 'rival-album' });
+        return;
+      }
     }
     state.turn++;
     if (state.cfg.turnLimit && state.turn >= state.cfg.turnLimit) {
@@ -355,10 +499,67 @@
     }
   }
 
+  function checkTableAlbum(state, events, id) {
+    if (state.cfg.sharedAlbum && isBot(state, id)) return false;
+    var team = albumTeam(state, id);
+    var done = completedPages(state, id);
+    var pages = state.cfg.album || [];
+    pages.forEach(function (page) {
+      if (done[page.id] || !pageProgress(state, page, id).done) return;
+      done[page.id] = true;
+      state[team[0]].albumBonus += page.bonus;
+      events.push({ type: 'page-complete', who: id, page: page.id, name: page.name, bonus: page.bonus });
+    });
+    if (!pages.length || !pages.every(function (page) { return done[page.id]; })) return false;
+    state.terminal = { reason: TERMINAL.ALBUM, won: team.indexOf('you') >= 0, winners: team };
+    events.push({ type: 'win', who: id, reason: TERMINAL.ALBUM });
+    return true;
+  }
+
+  function checkTableEnd(state, events) {
+    var ids = [activeActor(state)].concat(state.seats.filter(function (id) { return id !== activeActor(state); }));
+    return ids.some(function (id) { return checkTableAlbum(state, events, id); });
+  }
+
+  function advanceTable(state, events, rng) {
+    if (checkTableEnd(state, events)) return;
+    var seats = state.seats;
+    state.trade = null;
+    for (var index = seats.indexOf(state.activeSide) + 1;; index++) {
+      if (index === seats.length) {
+        index = 0;
+        state.turn++;
+        if (state.cfg.turnLimit && state.turn >= state.cfg.turnLimit) {
+          state.terminal = { reason: TERMINAL.TURNS, won: false, winners: [] };
+          events.push({ type: 'lose', reason: TERMINAL.TURNS });
+          return;
+        }
+      }
+      var id = state.activeSide = seats[index];
+      if (!isBot(state, id)) return;
+      if (rollActor(state, id, events, rng)) buildRival(state, id, events);
+      if (checkTableEnd(state, events)) return;
+    }
+  }
+
+  // ---------- taxi ----------
+
+  // Journey and Practice: instead of rolling, pay to ride to a tile 1-6 ahead.
+  // Each ride costs 50 more than the one before.
+  function taxiFare(state) { return 50 * ((state.taxiUses || 0) + 1); }
+  function canTaxi(state, tile) {
+    if (!state.cfg.taxi || state.seats || state.terminal || state.phase !== 'roll' || state.you.skipRoll) return false;
+    var len = state.cfg.tiles.length;
+    if (!Number.isInteger(tile) || tile < 0 || tile >= len) return false;
+    var d = (tile - state.you.pos + len) % len;
+    return d >= 1 && d <= 6 && state.you.coins >= taxiFare(state);
+  }
+
   // ---------- legality ----------
 
   function legalActions(state) {
     if (state.terminal) return [];
+    if (state.trade) return [{ type: 'answer-trade' }, { type: 'cancel-trade' }];
     if (state.phase === 'buy') {
       return [
         { type: 'buy', tile: state.pending.tile, price: state.pending.price },
@@ -366,11 +567,13 @@
       ];
     }
     var acts = [{ type: 'roll' }];
-    for (var idx in state.you.props) {
-      var lvl = state.you.props[idx];
+    var side = state[activeActor(state)];
+    if (side.skipRoll) return acts;
+    for (var idx in side.props) {
+      var lvl = side.props[idx];
       if (lvl < MAX_LEVEL) {
         var cost = buildCost(state.cfg.tiles[idx].price, lvl);
-        if (state.you.coins >= cost) acts.push({ type: 'build', tile: +idx, cost: cost, level: lvl + 1 });
+        if (side.coins >= cost) acts.push({ type: 'build', tile: +idx, cost: cost, level: lvl + 1 });
       }
     }
     return acts;
@@ -379,6 +582,23 @@
   function checkCommand(state, cmd) {
     if (state.terminal) return INVALID.ENDED;
     if (!cmd || typeof cmd !== 'object' || typeof cmd.type !== 'string') return INVALID.BAD_SHAPE;
+    var active = activeActor(state), id = cmd.actor || active;
+    if (state.seats) {
+      if (cmd.type === 'answer-trade' || cmd.type === 'cancel-trade') {
+        if (cmd.type === 'answer-trade' && typeof cmd.accept !== 'boolean') return INVALID.BAD_SHAPE;
+        var offer = state.trade;
+        var allowed = offer && id === (cmd.type === 'answer-trade' ? offer.to : offer.from);
+        return allowed ? null : 'trade-unavailable';
+      }
+      if (state.trade && cmd.type !== 'resign' && cmd.type !== 'timeout') return 'trade-pending';
+      if (id !== active) return 'wrong-seat';
+      if (cmd.type === 'offer-trade') {
+        var target = state.seats.indexOf(cmd.to) >= 0 && cmd.to !== id && !isBot(state, cmd.to);
+        var distinct = cmd.give !== cmd.want && STICKER_IDS.indexOf(cmd.give) >= 0 && STICKER_IDS.indexOf(cmd.want) >= 0;
+        return target && distinct && state.phase === 'roll' && state[id].collection[cmd.give] >= 2 && state[cmd.to].collection[cmd.want] >= 1
+          ? null : 'trade-unavailable';
+      }
+    }
     if (cmd.type === 'roll') return state.phase === 'roll' ? null : INVALID.PHASE;
     if (cmd.type === 'buy' || cmd.type === 'skip') return state.phase === 'buy' ? null : INVALID.PHASE;
     if (cmd.type === 'resign') return null;
@@ -387,15 +607,16 @@
       var at = typeof cmd.atMs === 'number' ? cmd.atMs : state.elapsedMs;
       return at >= state.cfg.timeLimitSec * 1000 ? null : INVALID.PHASE;
     }
+    if (cmd.type === 'taxi') return canTaxi(state, cmd.tile) ? null : INVALID.PHASE;
     if (cmd.type === 'build') {
-      if (state.phase !== 'roll') return INVALID.PHASE;
+      if (state.phase !== 'roll' || state[state.activeSide || 'you'].skipRoll) return INVALID.PHASE;
       var i = cmd.tile;
       var tile = state.cfg.tiles[i];
       if (!Number.isInteger(i) || !tile || tile.t !== 'prop') return INVALID.BAD_TILE;
-      var lvl = state.you.props[i];
+      var lvl = state[active].props[i];
       if (lvl == null) return INVALID.NOT_OWNED;
       if (lvl >= MAX_LEVEL) return INVALID.MAX_LEVEL;
-      if (state.you.coins < buildCost(tile.price, lvl)) return INVALID.UNAFFORDABLE;
+      if (state[active].coins < buildCost(tile.price, lvl)) return INVALID.UNAFFORDABLE;
       return null;
     }
     return INVALID.BAD_CMD;
@@ -415,24 +636,42 @@
     }
     var rng = RNG.create(s.rngState);
     var events = s.events;
+    var id = activeActor(s);
+    var side = s[id];
 
     if (cmd.type === 'resign') {
       s.terminal = { reason: TERMINAL.RESIGN, won: false };
+      if (s.seats) {
+        var losing = albumTeam(s, id);
+        s.terminal.winners = s.cfg.sharedAlbum ? [] : s.seats.filter(function (seat) { return losing.indexOf(seat) < 0 && !isBot(s, seat); });
+        s.terminal.won = s.terminal.winners.indexOf('you') >= 0;
+      }
       events.push({ type: 'lose', reason: TERMINAL.RESIGN });
     } else if (cmd.type === 'timeout') {
       s.terminal = { reason: TERMINAL.TIME, won: false };
       events.push({ type: 'lose', reason: TERMINAL.TIME });
     } else if (cmd.type === 'roll') {
-      var die = rng.range(1, s.cfg.dice || 6);
-      events.push({ type: 'roll', who: 'you', die: die, from: s.you.pos });
-      moveActor(s, 'you', die, events);
-      resolveLanding(s, 'you', 0, events, rng);
+      rollActor(s, id, events, rng);
       if (s.phase === 'roll') endTurn(s, events, rng); // no pending offer
+    } else if (cmd.type === 'taxi') {
+      var fare = taxiFare(s), len = s.cfg.tiles.length;
+      var ride = (cmd.tile - side.pos + len) % len;
+      side.coins -= fare;
+      s.taxiUses = (s.taxiUses || 0) + 1;
+      events.push({ type: 'taxi', who: id, tile: cmd.tile, price: fare, from: side.pos });
+      moveActor(s, id, ride, events);
+      resolveLanding(s, id, 0, events, rng);
+      if (s.phase === 'roll') endTurn(s, events, rng);
     } else if (cmd.type === 'buy') {
       var p = s.pending;
-      s.you.coins -= p.price;
-      s.you.props[p.tile] = 1;
-      events.push({ type: 'buy', who: 'you', tile: p.tile, price: p.price });
+      side.coins -= p.price;
+      side.props[p.tile] = 1;
+      if (p.from) { // buyout: the buildings come with the deed
+        side.props[p.tile] = s[p.from].props[p.tile];
+        delete s[p.from].props[p.tile];
+        s[p.from].coins += p.price;
+      }
+      events.push({ type: 'buy', who: id, tile: p.tile, price: p.price });
       s.pending = null;
       s.phase = 'roll';
       endTurn(s, events, rng);
@@ -443,21 +682,41 @@
       endTurn(s, events, rng);
     } else if (cmd.type === 'build') {
       var t = s.cfg.tiles[cmd.tile];
-      var lvl = s.you.props[cmd.tile];
+      var lvl = side.props[cmd.tile];
       var cost = buildCost(t.price, lvl);
-      s.you.coins -= cost;
-      s.you.props[cmd.tile] = lvl + 1;
-      s.stats.builds++;
-      events.push({ type: 'build', tile: cmd.tile, level: lvl + 1, cost: cost });
-      if (checkAlbum(s, events)) {
+      side.coins -= cost;
+      side.props[cmd.tile] = lvl + 1;
+      if (id === 'you') s.stats.builds++;
+      var event = { type: 'build', tile: cmd.tile, level: lvl + 1, cost: cost };
+      if (s.seats) event.who = id;
+      events.push(event);
+      if (s.seats) checkTableEnd(s, events);
+      else if (checkAlbum(s, events)) {
         s.terminal = { reason: TERMINAL.ALBUM, won: true };
         events.push({ type: 'win', reason: TERMINAL.ALBUM });
       }
+    } else if (cmd.type === 'offer-trade') {
+      s.trade = { from: id, to: cmd.to, give: cmd.give, want: cmd.want };
+      events.push({ type: 'trade-offered', from: id, to: cmd.to });
+    } else if (cmd.type === 'answer-trade' || cmd.type === 'cancel-trade') {
+      var offer = s.trade;
+      s.trade = null;
+      if (cmd.type === 'answer-trade' && cmd.accept === true) {
+        transferSticker(s, offer.from, offer.to, offer.give);
+        transferSticker(s, offer.to, offer.from, offer.want);
+        events.push({ type: 'trade-complete', from: offer.from, to: offer.to });
+        checkTableEnd(s, events);
+      } else events.push({ type: 'trade-declined', from: offer.from, to: offer.to });
     }
 
     s.rngState = rng.state;
     if (s.terminal) finalizeScore(s);
     return { ok: true, state: s, events: events };
+  }
+
+  function transferSticker(state, from, to, sticker) {
+    state[from].collection[sticker]--;
+    state[to].collection[sticker] = (state[to].collection[sticker] || 0) + 1;
   }
 
   function finalizeScore(s) {
@@ -500,6 +759,7 @@
       if (p.price <= state.you.coins * 0.6) return { type: 'buy', tile: p.tile, why: 'buy-cheap' };
       return { type: 'skip', why: 'skip-expensive' };
     }
+    if (state[state.activeSide || 'you'].skipRoll) return { type: 'roll', why: 'skip-turn' };
     // Prefer a build that works toward an incomplete upgrades page.
     var upgradePage = (state.cfg.album || []).find(function (pg) {
       return pg.type === 'upgrades' && !state.albumDone[pg.id];
@@ -517,10 +777,11 @@
   function validateCommandShape(cmd, maxLen) {
     if (!cmd || typeof cmd !== 'object') return INVALID.BAD_SHAPE;
     if (JSON.stringify(cmd).length > (maxLen || 512)) return INVALID.BAD_SHAPE;
-    var types = { roll: 1, buy: 1, skip: 1, build: 1, resign: 1, timeout: 1 };
-    if (!types[cmd.type]) return INVALID.BAD_CMD;
+    var types = { taxi: 1, roll: 1, buy: 1, skip: 1, build: 1, resign: 1, timeout: 1, 'offer-trade': 1, 'answer-trade': 1, 'cancel-trade': 1 };
+    if (!Object.prototype.hasOwnProperty.call(types, cmd.type)) return INVALID.BAD_CMD;
     if (cmd.id != null && (typeof cmd.id !== 'string' || cmd.id.length > 64)) return INVALID.BAD_SHAPE;
     if (cmd.type === 'build' && !Number.isInteger(cmd.tile)) return INVALID.BAD_SHAPE;
+    if (cmd.type === 'answer-trade' && typeof cmd.accept !== 'boolean') return INVALID.BAD_SHAPE;
     return null;
   }
 
@@ -546,7 +807,14 @@
     hint: hint,
     pageProgress: pageProgress,
     protectedDistricts: protectedDistricts,
+    rivalGoal: rivalGoal,
+    canTaxi: canTaxi,
+    taxiFare: taxiFare,
     districtTileIndexes: districtTileIndexes,
+    actorIds: actorIds,
+    activeActor: activeActor,
+    completedPages: completedPages,
+    STICKER_IDS: STICKER_IDS,
     ownerOf: ownerOf,
     buildCost: buildCost,
     investedValue: investedValue,

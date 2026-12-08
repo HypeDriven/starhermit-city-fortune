@@ -134,8 +134,9 @@ test('rules: rival alternates and pays rent', () => {
   assert(sawRival, 'rival should take a turn');
 });
 
-test('rules: rival cannot buy protected district property', () => {
+test('rules: uncontested rival cannot buy protected district property', () => {
   const cfg = JSON.parse(JSON.stringify(sampleCfg));
+  cfg.contest = false;
   const prot = Rules.protectedDistricts(cfg);
   const protIdx = cfg.tiles.findIndex(t => t.t === 'prop' && prot[t.d]);
   assert(protIdx > 0, 'sample stage must have a protected property');
@@ -386,6 +387,91 @@ test('store: legacy medium tier migrates to balanced', () => {
   const doc = Store.migrate({ v: 1, settings: { graphicsTier: 'medium' }, progress: {} });
   assert.strictEqual(doc.settings.graphicsTier, 'balanced');
   assert.deepStrictEqual(doc.settings.gfx, {});
+});
+
+function cityEffects(tiles, cards = [], extra = {}) {
+  return Rules.createGame({ ...sampleCfg, tiles: [{ t: 'start' }, ...tiles], cards, album: [], dice: 1,
+    turnLimit: 0, mechanics: { undo: true, hint: true, shutdown: true }, ...extra });
+}
+
+const shutdownDeed = { t: 'prop', d: 'harbor', price: 100, rent: [20, 55, 105] };
+
+test('traffic closure skips each charged actor once without moving, rolling, or soft-locking', () => {
+  const initial = cityEffects([{ t: 'card' }, { t: 'park' }, shutdownDeed], ['skip-turn']);
+  const charged = Rules.applyCommand(initial, { type: 'roll' });
+  assert(charged.state.you.skipRoll && charged.state.rival.skipRoll);
+  charged.state.you.props[3] = 1;
+  assert.deepStrictEqual(Rules.legalActions(charged.state), [{ type: 'roll' }]);
+  assert.strictEqual(Rules.checkCommand(charged.state, { type: 'build', tile: 3 }), 'wrong-phase');
+  const skipped = Rules.applyCommand(charged.state, { type: 'roll' });
+  assert.deepStrictEqual(skipped.events.map(e => [e.type, e.who]), [['turn-skipped', 'you'], ['turn-skipped', 'rival']]);
+  assert.strictEqual(skipped.state.rngState, charged.state.rngState);
+  assert.strictEqual(skipped.state.you.pos, 1);
+  assert.strictEqual(skipped.state.rival.pos, 1);
+  assert.strictEqual(skipped.state.you.skipRoll, undefined);
+  assert(Rules.applyCommand(skipped.state, { type: 'roll' }).events.some(event => event.type === 'roll' && event.who === 'you'));
+});
+
+test('rival landing shuts down one level after current rent and keeps completed album pages', () => {
+  const initial = cityEffects([shutdownDeed, { t: 'park' }, { t: 'park' }]);
+  initial.you.pos = 1;
+  initial.you.props[1] = 3;
+  initial.albumDone.pg0 = true;
+  initial.albumBonus = 200;
+  const after = Rules.applyCommand(initial, { type: 'roll' });
+  assert.strictEqual(after.state.you.props[1], 2);
+  assert(after.state.albumDone.pg0);
+  assert.strictEqual(after.state.albumBonus, 200);
+  assert.strictEqual(after.events.find(event => event.type === 'rent').amount, 105);
+  assert.deepStrictEqual(after.events.find(event => event.type === 'shutdown'), { type: 'shutdown', who: 'rival', to: 'you', tile: 1, level: 2 });
+  initial.cfg.mechanics.shutdown = false;
+  assert.strictEqual(Rules.applyCommand(initial, { type: 'roll' }).state.you.props[1], 3);
+});
+
+test('building inspection picks a built level on an opponent and never takes the deed', () => {
+  const initial = cityEffects([{ t: 'card' }, shutdownDeed, shutdownDeed], ['shutdown']);
+  initial.rival.pos = 1;
+  initial.rival.props = { 2: 1, 3: 2 };
+  const after = Rules.applyCommand(initial, { type: 'roll' });
+  assert.deepStrictEqual(after.state.rival.props, { 2: 1, 3: 1 });
+  assert(after.events.some(event => event.type === 'shutdown' && event.tile === 3));
+});
+
+test('heist tiles and cards transfer a capped share from the richest opponent', () => {
+  const marked = cityEffects([{ t: 'heist', ratio: 0.2, cap: 40 }, { t: 'park' }, shutdownDeed]);
+  marked.rival.pos = 1;
+  marked.rival.coins = 90;
+  marked.seats = ['you', 'rival', 'p3'];
+  marked.p3 = { pos: 0, coins: 500, props: {} };
+  const after = Rules.applyCommand(marked, { type: 'roll' });
+  assert.strictEqual(after.state.p3.coins, 460);
+  assert.strictEqual(after.state.rival.coins, 90);
+  assert.strictEqual(after.state.you.coins, marked.you.coins + 40);
+  assert.deepStrictEqual(after.events.find(event => event.type === 'heist'), { type: 'heist', who: 'you', from: 'p3', to: 'you', amount: 40 });
+  const card = cityEffects([{ t: 'card' }, { t: 'park' }, shutdownDeed], ['heist']);
+  card.rival.pos = 1;
+  card.rival.coins = 77;
+  assert.strictEqual(Rules.applyCommand(card, { type: 'roll' }).state.rival.coins, 62);
+  card.rival.coins = 0;
+  const empty = Rules.applyCommand(card, { type: 'roll' });
+  assert(empty.events.some(event => event.type === 'heist-empty'));
+  assert.strictEqual(empty.state.rival.coins, 0);
+});
+
+test('co-op roofs and savings are safe from partner shutdowns and heists', () => {
+  const table = { sharedAlbum: true, seats: [{ name: 'You' }, { name: 'Partner' }, { name: 'Bot', bot: true }] };
+  const bank = cityEffects([{ t: 'heist' }, shutdownDeed, { t: 'park' }], [], table);
+  bank.rival.coins = 900;
+  bank.seat3.coins = 90;
+  const paid = Rules.applyCommand(bank, { type: 'roll' });
+  assert.strictEqual(paid.state.rival.coins, 900);
+  assert.strictEqual(paid.state.seat3.coins, 72);
+  assert(paid.events.some(event => event.type === 'heist' && event.from === 'seat3'));
+  const inspection = cityEffects([shutdownDeed, { t: 'card' }, { t: 'park' }], ['shutdown'], table);
+  inspection.rival.props[1] = 3;
+  const stayed = Rules.applyCommand(inspection, { type: 'roll' });
+  assert.strictEqual(stayed.state.rival.props[1], 3);
+  assert(!stayed.events.some(event => event.type === 'shutdown'));
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

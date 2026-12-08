@@ -1,0 +1,99 @@
+# viewport 390x844
+until 300 City Fortune
+frames 26
+touch =Play
+until 120 Choose a mode
+frames 16
+touch =Expert
+until 120 City map
+touch =City map
+until 100 Canal Crossing
+touch =Canal Crossing
+frames 14
+touch =Start
+until 120 Your turn
+frames 30
+until 100 Roll
+touch =Roll
+frames 56
+until 100 Buy
+touch =Buy
+frames 56
+frames 76
+until 100 Roll
+touch =Roll
+frames 56
+until 100 Buy
+touch =Buy
+frames 56
+frames 76
+until 100 Roll
+touch =Roll
+until 180 You take 40 coins from Brick in a heist.
+save authored-heist
+frames 96
+until 100 Roll
+touch =Roll
+frames 56
+until 100 Skip
+frames 90
+touch =Skip
+frames 60
+frames 136
+until 100 Roll
+touch =Roll
+until 180 Brick skips the roll and stays here.
+save authored-turn-skipped
+frames 76
+until 100 Roll
+touch =Roll
+frames 136
+until 100 Roll
+touch =Roll
+frames 116
+until 100 Roll
+touch =Roll
+frames 116
+until 100 Roll
+touch =Roll
+frames 96
+until 100 Roll
+touch =Roll
+frames 56
+until 100 Skip
+frames 90
+touch =Skip
+frames 60
+frames 56
+frames 116
+until 100 Roll
+touch =Roll
+frames 96
+until 100 Roll
+touch =Roll
+frames 136
+until 100 Roll
+touch =Roll
+frames 56
+until 100 Skip
+frames 90
+touch =Skip
+frames 60
+frames 156
+until 100 Roll
+touch =Roll
+frames 136
+until 100 Roll
+touch =Roll
+frames 96
+until 100 Roll
+touch =Roll
+until 180 Tech 1 drops to level 2 after a shutdown.
+save authored-shutdown
+frames 56
+until 100 Skip
+frames 90
+touch =Skip
+frames 60
+
+frames 136

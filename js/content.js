@@ -26,6 +26,38 @@
 
   var RIVAL_NAMES = ['Penny', 'Brick', 'Moss', 'Vela', 'Cobalt'];
 
+  // A published Daily keeps its exact ring and seed. Monthly maps begin on a
+  // UTC month boundary so players never compare two versions of the same day.
+  var MAPS = [{ id: 'city', name: 'City Center' }, { id: 'canals', name: 'Canal Crossing' }];
+  var TOKENS = [{ id: 'pawn', name: 'Wooden Pawn' }, { id: 'tram', name: 'Pocket Tram' }, { id: 'sailboat', name: 'Paper Sailboat' }];
+  var DIE_SETS = [{ id: 'ivory', name: 'Ivory' }, { id: 'copper', name: 'Copper' }, { id: 'ink', name: 'Indigo' }];
+
+  function featuredMap(dateStr) {
+    var month = Number(dateStr.slice(5, 7));
+    return dateStr >= '2027-01-01' && month % 2 === 1 ? 'canals' : 'city';
+  }
+
+  function withMap(cfg, id) {
+    if (id !== 'canals' || cfg.map === id) return cfg;
+    // The waterfront has alternating property and promenade tiles. Keep the
+    // preset's deed prices and album districts, but approach them from the
+    // far bank in the opposite order, then pass the canal bank on the way home.
+    var properties = cfg.tiles.filter(function (t) { return t.t === 'prop'; }).reverse();
+    var specials = cfg.tiles.filter(function (t) { return t.t !== 'start' && t.t !== 'prop'; });
+    specials.push({ t: 'heist', ratio: 0.2, cap: 40 });
+    var tiles = [{ t: 'start' }];
+    properties.forEach(function (property, i) {
+      if (specials[i]) tiles.push(specials[i]);
+      tiles.push(property);
+    });
+    return Object.assign({}, cfg, {
+      map: id,
+      tiles: tiles.concat(specials.slice(properties.length)),
+      cards: cfg.cards.concat('skip-turn', 'shutdown', 'heist'),
+      mechanics: Object.assign({}, cfg.mechanics, { shutdown: true })
+    });
+  }
+
   // ---------- themes (cosmetic only: materials, light, ambience) ----------
   var THEMES = [
     { id: 'paper',    name: 'Paper Dawn',      unlockStars: 0,
@@ -154,6 +186,8 @@
       turnLimit: row[6] || 0, timeLimitSec: row[7] || 0,
       startCoins: row[8], salary: row[9],
       rival: row[10] ? { name: RIVAL_NAMES[idx % RIVAL_NAMES.length] } : null,
+      contest: !!row[10],
+      taxi: true,
       rivalReserve: /Spree|Push/.test(row[1]) ? 0 : 40,
       par: { turns: row[11], timeSec: row[12] },
       mechanics: { undo: true, hint: true },
@@ -223,6 +257,7 @@
   function practiceCfg(p) {
     p.version = CONTENT_VERSION;
     p.kind = 'practice';
+    p.taxi = true;
     p.seed = p.spec.seed;
     p.tiles = buildTiles(p.spec);
     p.album = albumFrom(p.albumRows);
@@ -240,13 +275,13 @@
       spec: { seed: 702, districts: [[1, 2, 1], [3, 2, 1]], bonus: [60], toll: [50], card: 2, sticker: 1, park: 1 },
       albumRows: [['district', 1, 240], ['upgrades', 2, 200]],
       cards: DECKS.standard, dice: 6, turnLimit: 40, timeLimitSec: 0, startCoins: 380, salary: 200,
-      rival: { name: 'Penny' }, rivalReserve: 40, par: { turns: 32, timeSec: 420 },
+      rival: { name: 'Penny' }, contest: true, rivalReserve: 40, par: { turns: 32, timeSec: 420 },
       mechanics: { undo: true, hint: true } }),
     practiceCfg({ id: 'expert', name: 'Expert',
       spec: { seed: 703, districts: [[5, 3, 2], [4, 2, 2]], bonus: [70], toll: [80], card: 3, sticker: 2, park: 0 },
       albumRows: [['district', 5, 340], ['rent', 250, 260]],
       cards: DECKS.full, dice: 6, turnLimit: 40, timeLimitSec: 0, startCoins: 420, salary: 220,
-      rival: { name: 'Brick' }, rivalReserve: 0, par: { turns: 32, timeSec: 420 },
+      rival: { name: 'Brick' }, contest: true, rivalReserve: 0, par: { turns: 32, timeSec: 420 },
       mechanics: { undo: true, hint: true } })
   ];
 
@@ -265,7 +300,7 @@
     var albumRows = rot % 2 === 0
       ? [['district', dA, 260], ['laps', 3, 180]]
       : [['district', dA, 260], ['upgrades', 2, 220]];
-    return {
+    var cfg = {
       id: 'daily-' + dateStr, version: CONTENT_VERSION, kind: 'daily',
       name: 'Daily ' + dateStr, seed: seed, date: dateStr,
       tiles: buildTiles(spec),
@@ -281,6 +316,7 @@
       theme: THEMES[rot % THEMES.length].id,
       intro: 'One shared seed for everyone, today only.'
     };
+    return withMap(cfg, featuredMap(dateStr));
   }
 
   function utcDateString(nowMs) {
@@ -337,6 +373,37 @@
   }
 
   // ---------- achievements (stable lowercase keys, idempotent) ----------
+  function tableConfig(base, seats, sharedAlbum) {
+    var tiles = base.tiles.map(function (tile) { return Object.assign({}, tile); });
+    var stickers = tiles.filter(function (tile) { return tile.t === 'sticker'; }).length;
+    while (stickers++ < 3) tiles.push({ t: 'sticker' });
+    var originalDeeds = tiles.filter(function (tile) { return tile.t === 'prop'; });
+    var reserved = sharedAlbum && (originalDeeds.find(function (tile) {
+      return originalDeeds.filter(function (other) { return other.d === tile.d; }).length === 2;
+    }) || originalDeeds[0]);
+    var propertyCount = originalDeeds.length;
+    var minDeeds = seats.length * 2 + 1;
+    while (propertyCount < minDeeds) {
+      var district = DISTRICT_ORDER[propertyCount % DISTRICT_ORDER.length];
+      if (reserved && district === reserved.d) district = DISTRICT_ORDER[(propertyCount + 1) % DISTRICT_ORDER.length];
+      var number = tiles.filter(function (tile) { return tile.t === 'prop' && tile.d === district; }).length + 1;
+      var price = 60 + (propertyCount % 3) * 40;
+      tiles.push({ t: 'prop', d: district, label: DISTRICTS[district].label + ' ' + number, price: price, rent: tierRent(price) });
+      propertyCount++;
+    }
+    var pages = [
+      { id: 'deeds', type: 'deeds', name: 'Property portfolio', count: sharedAlbum ? 4 : 2, bonus: 220 },
+      { id: 'collection', type: 'stickers', name: 'Sticker designs', count: sharedAlbum ? 4 : 3, bonus: 260 },
+      { id: 'circuits', type: 'laps', name: 'City circuits', count: sharedAlbum ? 4 : 3, bonus: 240 }
+    ];
+    if (sharedAlbum && reserved) pages[0] = { id: 'deeds', type: 'district', d: reserved.d, name: 'Property portfolio', bonus: 220 };
+    return Object.assign({}, base, {
+      id: sharedAlbum ? 'shared-table' : 'city-table', kind: 'table', name: sharedAlbum ? 'Shared album' : 'City table',
+      tiles: tiles, album: pages, seats: seats, sharedAlbum: !!sharedAlbum, intro: '',
+      turnLimit: 42, timeLimitSec: 0, rival: null, contest: false, taxi: false, mechanics: Object.assign({}, base.mechanics, { undo: false, hint: false })
+    });
+  }
+
   var ACHIEVEMENTS = [
     { key: 'first-buy',    name: 'First Deed',     desc: 'Buy your first property.' },
     { key: 'first-page',   name: 'Page Turner',    desc: 'Complete your first album page.' },
@@ -360,6 +427,12 @@
     PRACTICE: PRACTICE,
     ACHIEVEMENTS: ACHIEVEMENTS,
     RIVAL_NAMES: RIVAL_NAMES,
+    MAPS: MAPS,
+    TOKENS: TOKENS,
+    DIE_SETS: DIE_SETS,
+    featuredMap: featuredMap,
+    withMap: withMap,
+    tableConfig: tableConfig,
     buildTiles: buildTiles,
     dailyConfig: dailyConfig,
     utcDateString: utcDateString,

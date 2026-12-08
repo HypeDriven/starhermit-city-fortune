@@ -1,0 +1,28 @@
+# viewport 390x844
+until 300 City Fortune
+frames 26
+touch =Play
+until 120 Choose a mode
+frames 18
+touch =Pass and play
+until 120 Table format
+frames 16
+save pass-setup
+touch =Start
+until 150 Player 1
+frames 22
+save pass-first-turn
+touch =Roll
+until 180 Last roll:
+frames 65
+save pass-first-roll
+touch =Buy
+until 220 Pass the device to Player 2
+save pass-handoff
+frames 10
+touch =Ready
+until 120 Player 2’s turn
+frames 15
+touch =Roll
+frames 100
+save pass-player-two-played

@@ -2,6 +2,7 @@
 # rules: dot-names, node_modules/, package.json, tsconfig.json, …).
 tests/
 tools/
+todo.md
 server.js
 spec.md
 coverart.png

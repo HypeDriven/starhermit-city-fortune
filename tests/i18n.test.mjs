@@ -20,7 +20,9 @@ export function usedKeys() {
   }
   const C = require('../js/content.js');
   const R = require('../js/rules.js');
-  const cfgs = [...C.JOURNEY, ...C.CHALLENGES, ...C.PRACTICE, ...C.tutorialLessons().map((l) => l.cfg), C.dailyConfig('2026-01-01')];
+  const cfgs = [...C.JOURNEY, ...C.CHALLENGES, ...C.PRACTICE, ...C.tutorialLessons().map((l) => l.cfg), C.dailyConfig('2026-01-01'), C.dailyConfig('2027-01-01')];
+  cfgs.push(C.tableConfig(C.PRACTICE[0], [{ name: 'A' }, { name: 'B' }], false));
+  cfgs.push(C.tableConfig(C.PRACTICE[0], [{ name: 'A' }, { name: 'B' }], true));
   for (const c of cfgs) {
     if (c.kind !== 'daily' && c.kind !== 'tutorial') keys.add(c.name);
     if (c.intro) keys.add(c.intro);
@@ -29,6 +31,7 @@ export function usedKeys() {
   }
   for (const l of C.tutorialLessons()) { keys.add(l.title); keys.add(l.text); }
   for (const t of C.THEMES) keys.add(t.name);
+  for (const option of [...C.MAPS, ...C.TOKENS, ...C.DIE_SETS]) keys.add(option.name);
   for (const d of Object.values(C.DISTRICTS)) keys.add(d.label);
   for (const a of C.ACHIEVEMENTS) { keys.add(a.name); keys.add(a.desc); }
   for (const c of Object.values(R.CARD_DEFS)) { keys.add(c.name); keys.add(c.text); }

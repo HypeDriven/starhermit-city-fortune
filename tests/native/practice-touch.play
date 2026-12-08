@@ -1,0 +1,168 @@
+# viewport 390x844
+# Signed-out Online table → Standard practice → completed album.
+# Direction keys select deeds and C skips presentation to keep the replay short.
+until 300 City Fortune
+frames 20
+touch =Online table
+until 120 Sign in to sit at a City Fortune table.
+frames 14
+touch =Back
+until 120 City Fortune
+frames 14
+touch =Play
+until 60 Choose a mode
+frames 10
+touch =Standard
+until 120 City map
+touch =City map
+until 120 City Center
+touch =City Center
+frames 14
+frames 10
+touch =Start
+until 120 Your turn
+frames 30
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+touch =Buy
+frames 3
+key KeyC 1
+frames 6
+key ArrowRight 1
+frames 2
+key ArrowLeft 1
+frames 2
+touch =Build
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+touch =Buy
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+key ArrowLeft 1
+frames 2
+key ArrowLeft 1
+frames 2
+key ArrowLeft 1
+frames 2
+touch =Build
+frames 3
+key KeyC 1
+frames 6
+key ArrowRight 1
+frames 2
+key ArrowRight 1
+frames 2
+key ArrowRight 1
+frames 2
+touch =Build
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+save mid-round
+key ArrowRight 1
+frames 2
+key ArrowLeft 1
+frames 2
+touch =Build
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+touch =Buy
+frames 3
+key KeyC 1
+frames 6
+key ArrowRight 1
+frames 2
+key ArrowLeft 1
+frames 2
+touch =Build
+frames 3
+key KeyC 1
+frames 6
+key ArrowRight 1
+frames 2
+key ArrowLeft 1
+frames 2
+touch =Build
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+frames 5
+touch =Roll
+frames 3
+key KeyC 1
+frames 6
+touch =Buy
+frames 3
+key KeyC 1
+frames 6
+until 300 Album complete!
+frames 10
+expect Rent collected
+expect Retry
+save touch-practice-results
