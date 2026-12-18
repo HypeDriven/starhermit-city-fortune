@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:00:59.033906+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T14:08:31.324191+00:00",
+    "coverArtUpdatedAt": "2026-12-18T15:50:53.739909+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T14:08:31.294476+00:00",
+      "deployedAt": "2026-12-18T15:50:53.648841+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Roll around a miniature city, buy districts, build houses, and collect rent while completing board objectives.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T14:08:31.439Z",
-  "sourceCommit": "6460f5f3f83ba6fda04aeba56da0d3cd1c2a01c6",
-  "bytesReceived": 3060721,
-  "archiveSha256": "e7af4690b24ec9a632c2bc685ba9230ce7baebd45bf2d8a5e4fff844bcb603e6",
+  "publishedAt": "2026-12-18T15:50:53.912Z",
+  "sourceCommit": "41a340368e8a736669dba27b04b90f04f9136e34",
+  "bytesReceived": 3061057,
+  "archiveSha256": "f0812b6b86fd9c417a66deb275e900277cd5c849629ee2cab72481853ab974e4",
   "indexSha256": "3644ccd9a8eced1aab2c39ed47350f5b1d2964c1b779f589e5d669dc6e80d867",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 3060721,
+    "bytesReceived": 3061057,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
